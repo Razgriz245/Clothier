@@ -3,6 +3,7 @@ using Clothier.Automation;
 using Clothier.Folders;
 using Clothier.GameData;
 using Clothier.Glamourer;
+using Clothier.Penumbra;
 using Clothier.Thumbnails;
 using Clothier.Windows;
 using Dalamud.Game.Command;
@@ -36,6 +37,7 @@ public sealed class Plugin : IDalamudPlugin
     public readonly WindowSystem WindowSystem = new("Clothier");
 
     private readonly GlamourerService   glamourer;
+    private readonly PenumbraService    penumbra;
     private readonly AutomationService  automationService;
     private readonly ConfigWindow       configWindow;
     private readonly HelpWindow         helpWindow;
@@ -67,6 +69,7 @@ public sealed class Plugin : IDalamudPlugin
         var automation = new AutomationStore(Configuration);
         var catalog    = new GameDataCatalog();
         glamourer         = new GlamourerService();
+        penumbra          = new PenumbraService(glamourer);
         var thumbnails = new ThumbnailStore(Configuration);
         thumbnailCapture  = new ThumbnailCapture(Configuration, glamourer, thumbnails);
         thumbnailBatch    = new ThumbnailBatch(thumbnailCapture, glamourer);
@@ -77,7 +80,7 @@ public sealed class Plugin : IDalamudPlugin
         helpWindow        = new HelpWindow(Configuration);
         automationWindow  = new AutomationWindow(automation, automationService, glamourer, catalog);
         mainWindow = new MainWindow(Configuration, folders, glamourer, automation, automationService, catalog,
-            automationWindow.Toggle, thumbnails, thumbnailCapture, thumbnailBatch, configWindow.Toggle, OpenHelp);
+            automationWindow.Toggle, thumbnails, thumbnailCapture, thumbnailBatch, configWindow.Toggle, OpenHelp, penumbra);
         var thumbnailPanel = new ThumbnailPanelWindow(thumbnailCapture, Configuration);
 
         WindowSystem.AddWindow(new ThumbnailOverlayWindow(thumbnailCapture, thumbnailPanel));
@@ -112,6 +115,7 @@ public sealed class Plugin : IDalamudPlugin
         configWindow.Dispose();
         mainWindow.Dispose();
         automationWindow.Dispose();
+        penumbra.Dispose();
         glamourer.Dispose();
     }
 

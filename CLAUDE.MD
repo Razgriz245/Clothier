@@ -10,7 +10,11 @@ offered once on first use, after the Help guide is closed and only if Glamourer 
 copies Glamourer's own folder tree (from the designs' FullPath in GetDesignListExtended) into
 Clothier's folders, merging with existing ones; Glamourer's folders are never changed. A resizable,
 collapsible preview pane on the right shows the selected design's thumbnail large, with Make/Retake Thumbnail,
-Frame, Apply to Yourself, Edit in Glamourer and Apply to current Automation.
+Frame, Apply to Yourself, Edit in Glamourer and Apply to current Automation. Below them, "Penumbra mods": the
+mods enabled in the player's effective Penumbra collection whose changed items include one of the design's applied
+gear items (matched by item name; PenumbraService, cached per design, stale on Penumbra events); clicking one
+opens it in Penumbra (OpenMainWindow, Mods tab). When several listed mods change the same item, their
+Penumbra priorities are shown (higher wins; lower ones are yellow, "likely overridden"). Penumbra is optional.
 
 Far right of the toolbar: a SyncAlt icon button, "Revert the player character to their automation state."
 (like Glamourer's): Glamourer RevertToAutomation IPC on the player, then Clothier's own automation set is
@@ -70,6 +74,8 @@ with new features.
 ## Tech
 - C#, Dalamud.NET.Sdk, ImGui via Dalamud's Windowing API
 - Glamourer integration ONLY through Glamourer.Api IPC (see docs/glamourer-api.md)
+- Penumbra (optional) ONLY through Penumbra.Api IPC (submodule; see docs/penumbra-api.md), read-only except
+  opening its window; check ApiVersion (breaking 5) first
 - Game data (jobs, worlds) via IDataManager/Lumina sheets
 - Clothier's own data (folders, design-to-folder mapping, thumbnail paths) in the plugin
   config directory; never write to Glamourer's files unless explicitly agreed

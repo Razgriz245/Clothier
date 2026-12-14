@@ -6,6 +6,7 @@ using Clothier.Automation;
 using Clothier.Folders;
 using Clothier.GameData;
 using Clothier.Glamourer;
+using Clothier.Penumbra;
 using Clothier.Thumbnails;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
@@ -75,6 +76,7 @@ public sealed class MainWindow : Window, IDisposable
     private readonly ThumbnailBatch     batch;
     private readonly Action             openSettings;
     private readonly Action             openHelp;
+    private readonly PenumbraService    penumbra;
 
     // "Folder Thumbnails" popup state.
     private bool            batchOnlyMissing;
@@ -99,10 +101,12 @@ public sealed class MainWindow : Window, IDisposable
 
     public MainWindow(Configuration config, FolderStore folders, GlamourerService glamourer,
         AutomationStore automation, AutomationService automationService, GameDataCatalog catalog, Action openAutomation,
-        ThumbnailStore thumbnails, ThumbnailCapture capture, ThumbnailBatch batch, Action openSettings, Action openHelp)
+        ThumbnailStore thumbnails, ThumbnailCapture capture, ThumbnailBatch batch, Action openSettings, Action openHelp,
+        PenumbraService penumbra)
         : base("Clothier###ClothierMain")
     {
         this.openHelp          = openHelp;
+        this.penumbra          = penumbra;
         this.batch             = batch;
         this.openSettings      = openSettings;
         this.thumbnails        = thumbnails;
@@ -852,6 +856,8 @@ public sealed class MainWindow : Window, IDisposable
 
             if (!loggedIn)
                 ImGui.TextDisabled("Log in to use these.");
+
+            DrawPenumbraMods(design);
             return;
         }
 
@@ -873,6 +879,91 @@ public sealed class MainWindow : Window, IDisposable
 
         if (SelectionCount == 0)
             ImGui.TextDisabled("Select a design to preview it.");
+    }
+
+    /// <summary> The enabled Penumbra mods that change the design's gear; clicking one opens it in Penumbra. </summary>
+    private void DrawPenumbraMods(DesignInfo design)
+    {
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextDisabled("Penumbra mods");
+
+        var size = ImGuiComponents.GetIconButtonWithTextWidth(FontAwesomeIcon.SyncAlt, string.Empty);
+        ImGui.SameLine(Math.Max(ImGui.GetCursorPosX(), ImGui.GetWindowContentRegionMax().X - size));
+        if (ImGuiComponents.IconButton("##penumbraRefresh", FontAwesomeIcon.SyncAlt))
+            penumbra.MarkStale();
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Check Penumbra's mods again.");
+
+        var lookup = penumbra.ModsFor(design);
+        if (lookup.CollectionName is { } collection)
+            ImGui.TextDisabled($"Enabled in \"{collection}\" and changing this design's gear:");
+        if (lookup.Reason is { } reason)
+        {
+            ImGui.TextWrapped(reason);
+            return;
+        }
+
+        if (lookup.AnyShared)
+            ImGui.TextDisabled("Mods that change the same item show their priority; the higher one wins.");
+
+        foreach (var mod in lookup.Mods)
+        {
+            // A mod sharing an item shows its priority at the right; yellow if a higher one likely overrides it.
+            var start    = ImGui.GetCursorPos();
+            var priority = mod.Shared ? $"Priority {mod.Priority}" : null;
+            using (ImRaii.PushColor(ImGuiCol.Text, ImGuiColors.DalamudYellow, mod.Overridden))
+            {
+                if (ImGui.Selectable($"{mod.Name}##penumbra{mod.Directory}") && !penumbra.OpenMod(mod))
+                    Notify.Warning($"Couldn't open {mod.Name} in Penumbra.");
+            }
+
+            var hovered = ImGui.IsItemHovered();
+            if (priority is not null)
+            {
+                var end = ImGui.GetCursorPos();
+                ImGui.SetCursorPos(new Vector2(ImGui.GetWindowContentRegionMax().X - ImGui.CalcTextSize(priority).X, start.Y));
+                ImGui.TextColored(mod.Overridden ? ImGuiColors.DalamudYellow : ImGuiColors.HealerGreen, priority);
+                ImGui.SetCursorPos(end);
+            }
+
+            if (hovered)
+                ImGui.SetTooltip(ModTooltip(mod));
+        }
+    }
+
+    /// <summary> The design's items a mod changes, and how it compares with other listed mods on shared items. </summary>
+    private static string ModTooltip(ModMatch mod)
+    {
+        var lines = new List<string>();
+        foreach (var item in mod.Items)
+        {
+            var line = $"{item.Slot}: {item.Name}";
+            if (item.Others.Count > 0)
+            {
+                var higher = item.Others.Where(o => o.Priority > mod.Priority).ToList();
+                var equal  = item.Others.Where(o => o.Priority == mod.Priority).ToList();
+                var lower  = item.Others.Where(o => o.Priority < mod.Priority).ToList();
+                if (higher.Count > 0)
+                    line += $"\n    likely overridden by {Rivals(higher)}";
+                if (equal.Count > 0)
+                    line += $"\n    same priority as {Rivals(equal)} (Penumbra decides by its own order)";
+                if (lower.Count > 0)
+                    line += $"\n    wins over {Rivals(lower)}";
+            }
+
+            lines.Add(line);
+        }
+
+        if (mod.Shared)
+            lines.Add($"\nThis mod's priority: {mod.Priority}. Mods that change the same item may still replace different\n"
+              + "files (for example one the model, the other only the textures), so both can show.");
+        lines.Add("\nClick to open this mod in Penumbra.");
+        return string.Join("\n", lines);
+
+        static string Rivals(IEnumerable<ModRival> rivals)
+            => string.Join(", ", rivals.Select(r => $"{r.Name} (priority {r.Priority})"));
     }
 
     /// <summary> Right-click on empty grid space: create a folder or a design here. </summary>

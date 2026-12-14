@@ -5,3 +5,6 @@
 	path = Luna
 	url = https://github.com/Ottermandias/Luna.git
 	branch = main
+[submodule "Penumbra.Api"]
+	path = Penumbra.Api
+	url = https://github.com/Ottermandias/Penumbra.Api.git

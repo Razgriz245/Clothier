@@ -4,6 +4,7 @@
   </Project>
   <Folder Name="/Dependencies/">
     <Project Path="Glamourer.Api/Glamourer.Api.csproj" />
+    <Project Path="Penumbra.Api/Penumbra.Api.csproj" />
     <Project Path="Luna/Luna/Luna.csproj" />
     <Project Path="Luna/Luna.Generators/Luna.Generators.csproj" />
   </Folder>

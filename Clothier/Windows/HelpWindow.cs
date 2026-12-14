@@ -54,6 +54,7 @@ public sealed class HelpWindow : Window
         new("Preview & Settings",
         [
             "The preview on the right shows the selected design large, with its main actions. Hide/Show Preview toggles it; drag its edge to resize it.",
+            "Below the actions, Penumbra mods lists the mods enabled in your Penumbra collection that change the design's gear. When several change the same item, their Penumbra priorities are shown: the higher one wins. Click a mod to open it in Penumbra.",
             "Settings has the tile size, the thumbnail options (framing, time of day, weather and lighting) and Import Folders.",
             "Click Help in the toolbar (or type /clothier help) to see this guide again.",
         ]),
