@@ -31,9 +31,15 @@ public sealed class MainWindow : Window, IDisposable
 
     // Selection. A null folder means "Home": the top level, with the designs that aren't in any folder.
     private Guid? selectedFolder;
-    private Guid? selectedDesign;
-    private Guid? selectedFolderTile;
     private string search = string.Empty;
+
+    // Grid selection: any number of designs and folder tiles (Ctrl / Shift click), like Explorer.
+    private readonly record struct GridItem(bool IsFolder, Guid Id);
+    private readonly HashSet<Guid> selDesigns = [];
+    private readonly HashSet<Guid> selFolders = [];
+    private GridItem?       primary;            // the last-clicked item, shown in the preview pane
+    private GridItem?       anchor;             // where a Shift-click range starts
+    private List<GridItem>  gridOrder = [];     // the grid as last drawn: folders, then designs
     private readonly HashSet<Guid> revealInTree = [];
 
     // "New design" popup state.
@@ -80,10 +86,11 @@ public sealed class MainWindow : Window, IDisposable
     // "Delete design" popup state.
     private DesignInfo? deleteDesign;
 
-    // Cut / Copy / Paste: one design, in memory only.
+    // Cut / Copy / Paste, in memory only. Folders can only be cut (moved), never copied.
     private enum ClipMode { Cut, Copy }
-    private Guid?    clipDesign;
-    private ClipMode clipMode;
+    private List<Guid> clipDesigns = [];
+    private List<Guid> clipFolders = [];
+    private ClipMode   clipMode;
 
     /// <summary> Empty space between grid tiles (before scaling); right-clicking it opens the "create" menu. </summary>
     private const float TileGap      = 14f;
@@ -130,9 +137,10 @@ public sealed class MainWindow : Window, IDisposable
         DragState.Tick();
         if (selectedFolder is { } sel && folders.Get(sel) is null)
             selectedFolder = null;
-        // A design that is gone from Glamourer can't be pasted.
-        if (clipDesign is { } clip && glamourer.IsAvailable && glamourer.Design(clip) is null)
-            clipDesign = null;
+        // A design that is gone from Glamourer, or a deleted folder, can't be pasted.
+        if (glamourer.IsAvailable)
+            clipDesigns.RemoveAll(d => glamourer.Design(d) is null);
+        clipFolders.RemoveAll(f => folders.Get(f) is null);
 
         HandleClipboardKeys();
         DrawToolbar();
@@ -363,7 +371,7 @@ public sealed class MainWindow : Window, IDisposable
         ImGui.TreeNodeEx("Home##ClothierHome", flags);
         if (ImGui.IsItemClicked())
             SelectFolder(null);
-        if (ImGui.IsItemHovered() && DragState.Folder is null && DragState.Design is null)
+        if (ImGui.IsItemHovered() && !DragState.IsDragging)
             ImGui.SetTooltip("The top level: your folders and the designs that aren't in any folder.\n"
               + "Drop a design here to take it out of its folder, or a folder to move it to the top level.");
 
@@ -401,9 +409,7 @@ public sealed class MainWindow : Window, IDisposable
         {
             if (source.Success)
             {
-                ImGui.SetDragDropPayload(DragState.FolderPayload, ReadOnlySpan<byte>.Empty);
-                DragState.Folder = folder.Id;
-                DragState.Design = null;
+                DragState.Set([], [folder.Id]);
                 ImGui.Text($"Move folder \"{folder.Name}\"");
             }
         }
@@ -422,25 +428,49 @@ public sealed class MainWindow : Window, IDisposable
     private void DropTarget(Guid? targetFolder)
     {
         using var target = ImRaii.DragDropTarget();
-        if (!target.Success)
+        if (!target.Success || !DragState.IsDragging)
             return;
 
-        if (DragState.Design is { } design && folders.FolderOf(design) != targetFolder)
+        // Only highlight the target when at least one dragged item would actually move there.
+        var anyMoves = DragState.Designs.Any(d => folders.FolderOf(d) != targetFolder)
+         || DragState.Folders.Any(f => folders.CanMoveFolder(f, targetFolder));
+        if (!anyMoves || ImGui.AcceptDragDropPayload(DragState.Payload).IsNull)
+            return;
+
+        MoveItems(DragState.Designs, DragState.Folders, targetFolder);
+        DragState.Clear();
+    }
+
+    /// <summary>
+    ///   Move designs and folders into a folder (null = Home). Folders that can't go there (into themselves or a
+    ///   folder inside them) are skipped with a message. Returns what was moved.
+    /// </summary>
+    private List<GridItem> MoveItems(IReadOnlyList<Guid> designIds, IReadOnlyList<Guid> folderIds, Guid? targetFolder)
+    {
+        var moved = new List<GridItem>();
+        foreach (var design in designIds)
         {
-            if (!ImGui.AcceptDragDropPayload(DragState.DesignPayload).IsNull)
-            {
-                folders.AssignDesign(design, targetFolder);
-                DragState.Design = null;
-            }
+            if (folders.AssignDesign(design, targetFolder))
+                moved.Add(new GridItem(false, design));
         }
-        else if (DragState.Folder is { } folder && folders.CanMoveFolder(folder, targetFolder))
+
+        var skipped = 0;
+        foreach (var folder in folderIds)
         {
-            if (!ImGui.AcceptDragDropPayload(DragState.FolderPayload).IsNull)
-            {
-                folders.MoveFolder(folder, targetFolder);
-                DragState.Folder = null;
-            }
+            if (folders.Get(folder) is not { } entry || entry.ParentId == targetFolder)
+                continue;
+
+            if (folders.MoveFolder(folder, targetFolder))
+                moved.Add(new GridItem(true, folder));
+            else
+                ++skipped;
         }
+
+        if (skipped > 0)
+            Notify.Warning(skipped == 1
+                ? "1 folder wasn't moved: a folder can't go into itself or a folder inside it."
+                : $"{skipped} folders weren't moved: a folder can't go into itself or a folder inside it.");
+        return moved;
     }
 
     private void SelectFolder(Guid? folder)
@@ -448,9 +478,135 @@ public sealed class MainWindow : Window, IDisposable
         if (selectedFolder == folder)
             return;
 
-        selectedFolder     = folder;
-        selectedDesign     = null;
-        selectedFolderTile = null;
+        selectedFolder   = folder;
+        pendingSelection = null;
+        ClearSelection();
+    }
+
+    // ---------------------------------------------------------------- grid selection
+
+    private bool IsSelected(GridItem item)
+        => item.IsFolder ? selFolders.Contains(item.Id) : selDesigns.Contains(item.Id);
+
+    private int SelectionCount
+        => selDesigns.Count + selFolders.Count;
+
+    private void ClearSelection()
+    {
+        selDesigns.Clear();
+        selFolders.Clear();
+        primary = null;
+        anchor  = null;
+    }
+
+    private void AddToSelection(GridItem item)
+        => (item.IsFolder ? selFolders : selDesigns).Add(item.Id);
+
+    /// <summary> Make one item the whole selection. </summary>
+    private void SelectOnly(GridItem item)
+    {
+        ClearSelection();
+        AddToSelection(item);
+        primary = item;
+        anchor  = item;
+    }
+
+    /// <summary> Select several items, e.g. what was just pasted. The first becomes the primary one. </summary>
+    private void SelectItems(IReadOnlyList<GridItem> items)
+    {
+        ClearSelection();
+        foreach (var item in items)
+            AddToSelection(item);
+        primary = anchor = items.Count > 0 ? items[0] : null;
+    }
+
+    /// <summary> A click on a tile: plain selects it alone, Ctrl toggles it, Shift selects a range (Ctrl+Shift adds one). </summary>
+    private void ClickItem(GridItem item)
+    {
+        var io = ImGui.GetIO();
+        if (io.KeyShift && anchor is { } start && gridOrder.IndexOf(start) is var from and >= 0 && gridOrder.IndexOf(item) is var to and >= 0)
+        {
+            if (!io.KeyCtrl)
+            {
+                selDesigns.Clear();
+                selFolders.Clear();
+            }
+
+            for (var i = Math.Min(from, to); i <= Math.Max(from, to); ++i)
+                AddToSelection(gridOrder[i]);
+            primary = item;
+            return;
+        }
+
+        if (io.KeyCtrl)
+        {
+            if (IsSelected(item))
+            {
+                (item.IsFolder ? selFolders : selDesigns).Remove(item.Id);
+                if (primary == item)
+                    primary = null;
+            }
+            else
+            {
+                AddToSelection(item);
+                primary = item;
+            }
+
+            anchor = item;
+            return;
+        }
+
+        SelectOnly(item);
+    }
+
+    /// <summary> Right-clicking an item outside the selection makes it the selection, like Explorer. </summary>
+    private void EnsureSelected(GridItem item)
+    {
+        if (!IsSelected(item))
+            SelectOnly(item);
+    }
+
+    private void SelectAll()
+    {
+        foreach (var item in gridOrder)
+            AddToSelection(item);
+        primary ??= gridOrder.Count > 0 ? gridOrder[0] : null;
+        anchor  ??= primary;
+    }
+
+    /// <summary> The selected items in grid order. </summary>
+    private List<GridItem> SelectedItems()
+        => gridOrder.Where(IsSelected).ToList();
+
+    // Items to select once they show up in the grid: new designs only appear after Glamourer's list refreshes.
+    private List<GridItem>? pendingSelection;
+    private int             pendingFrames;
+
+    private void SelectLater(List<GridItem> items)
+    {
+        pendingSelection = items.Count > 0 ? items : null;
+        pendingFrames    = 60;
+    }
+
+    /// <summary> Drop selected items that are no longer shown (moved away, deleted, hidden by the search). </summary>
+    private void PruneSelection()
+    {
+        if (pendingSelection is not null)
+        {
+            var shownNow = pendingSelection.Where(gridOrder.Contains).ToList();
+            if (shownNow.Count == pendingSelection.Count || --pendingFrames <= 0)
+            {
+                if (shownNow.Count > 0)
+                    SelectItems(shownNow);
+                pendingSelection = null;
+            }
+        }
+
+        var shown = gridOrder.ToHashSet();
+        selDesigns.RemoveWhere(d => !shown.Contains(new GridItem(false, d)));
+        selFolders.RemoveWhere(f => !shown.Contains(new GridItem(true, f)));
+        if (primary is { } p && !IsSelected(p))
+            primary = null;
     }
 
     /// <summary> Open a folder in the grid, and expand the tree down to it. </summary>
@@ -509,6 +665,11 @@ public sealed class MainWindow : Window, IDisposable
             .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        gridOrder = subfolders.Select(f => new GridItem(true, f.Id))
+            .Concat(designs.Select(d => new GridItem(false, d.Id)))
+            .ToList();
+        PruneSelection();
+
         if (subfolders.Count == 0 && designs.Count == 0)
         {
             ImGui.TextDisabled(search.Length > 0
@@ -548,6 +709,13 @@ public sealed class MainWindow : Window, IDisposable
             NextTile();
             DrawTile(design, tile);
         }
+
+        // A plain click on empty space clears the selection, like Explorer (but not a click on the scrollbar).
+        var io        = ImGui.GetIO();
+        var onContent = io.MousePos.X < ImGui.GetWindowPos().X + ImGui.GetWindowContentRegionMax().X;
+        if (ImGui.IsWindowHovered() && onContent && !ImGui.IsAnyItemHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Left)
+         && !io.KeyCtrl && !io.KeyShift)
+            ClearSelection();
 
         DrawGridContextMenu();
     }
@@ -630,7 +798,13 @@ public sealed class MainWindow : Window, IDisposable
         var drawList = ImGui.GetWindowDrawList();
         var rounding = 4 * ImGuiHelpers.GlobalScale;
 
-        if (selectedDesign is { } designId && glamourer.Design(designId) is { } design)
+        if (SelectionCount > 1)
+        {
+            ImGui.TextColored(ImGuiColors.DalamudViolet, $"{SelectionCount} items selected");
+            ImGui.Separator();
+        }
+
+        if (primary is { IsFolder: false, Id: var designId } && glamourer.Design(designId) is { } design)
         {
             ImGui.TextWrapped(design.Name);
             ImGui.Spacing();
@@ -691,7 +865,7 @@ public sealed class MainWindow : Window, IDisposable
             return;
         }
 
-        if (selectedFolderTile is { } folderId && folders.Get(folderId) is { } folder)
+        if (primary is { IsFolder: true, Id: var folderId } && folders.Get(folderId) is { } folder)
         {
             ImGui.TextWrapped(folder.Name);
             var inside = glamourer.Designs.Where(d => folders.FolderOf(d.Id) == folderId).ToList();
@@ -707,7 +881,8 @@ public sealed class MainWindow : Window, IDisposable
             return;
         }
 
-        ImGui.TextDisabled("Select a design to preview it.");
+        if (SelectionCount == 0)
+            ImGui.TextDisabled("Select a design to preview it.");
     }
 
     /// <summary> Right-click on empty grid space: create a folder or a design here. </summary>
@@ -744,38 +919,41 @@ public sealed class MainWindow : Window, IDisposable
 
         var lineHeight = ImGui.GetTextLineHeightWithSpacing();
         var start      = ImGui.GetCursorScreenPos();
-        if (ImGui.Selectable("##folderTile", selectedFolderTile == folder.Id, ImGuiSelectableFlags.AllowDoubleClick,
+        var item       = new GridItem(true, folder.Id);
+        if (ImGui.Selectable("##folderTile", IsSelected(item), ImGuiSelectableFlags.AllowDoubleClick,
                 new Vector2(tile, tile + lineHeight)))
-        {
-            selectedFolderTile = folder.Id;
-            selectedDesign     = null;
-        }
+            ClickItem(item);
 
         var open = ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left);
-        if (ImGui.IsItemHovered() && DragState.Design is null && DragState.Folder is null)
+        if (ImGui.IsItemHovered() && !DragState.IsDragging)
         {
             var subfolderCount = folders.Children(folder.Id).Count();
             var designCount    = byFolder[folder.Id].Count();
             ImGui.SetTooltip($"{folder.Name}\n{Plural(subfolderCount, "folder")}, {Plural(designCount, "design")}\nDouble-click to open.");
         }
 
+        // A cut folder is drawn faded, like in Explorer.
+        var faded    = clipMode == ClipMode.Cut && clipFolders.Contains(folder.Id);
         var drawList = ImGui.GetWindowDrawList();
-        DrawFolderGraphic(drawList, start, tile, byFolder[folder.Id]);
+        DrawFolderGraphic(drawList, start, tile, byFolder[folder.Id], faded);
 
         var name     = Ellipsize(folder.Name, tile);
         var textSize = ImGui.CalcTextSize(name);
-        drawList.AddText(start + new Vector2((tile - textSize.X) / 2, tile + 2), ImGui.GetColorU32(ImGuiCol.Text), name);
+        drawList.AddText(start + new Vector2((tile - textSize.X) / 2, tile + 2), Fade(ImGui.GetColorU32(ImGuiCol.Text), faded), name);
 
         using (var ctx = ImRaii.ContextPopupItem("##folderContext"))
         {
             if (ctx.Success)
             {
-                selectedFolderTile = folder.Id;
-                ImGui.TextDisabled(folder.Name);
+                EnsureSelected(item);
+                ImGui.TextDisabled(SelectionCount > 1 ? $"{SelectionCount} items selected" : folder.Name);
                 ImGui.Separator();
                 if (ImGui.MenuItem("Open"))
                     open = true;
+                ImGui.Separator();
+                DrawCutCopyMenuItems();
                 DrawPasteMenuItem(folder.Id);
+                ImGui.Separator();
                 if (ImGui.MenuItem("Rename"))
                     BeginRename(folder);
                 if (ImGui.MenuItem("Delete"))
@@ -786,12 +964,7 @@ public sealed class MainWindow : Window, IDisposable
         using (var source = ImRaii.DragDropSource())
         {
             if (source.Success)
-            {
-                ImGui.SetDragDropPayload(DragState.FolderPayload, ReadOnlySpan<byte>.Empty);
-                DragState.Folder = folder.Id;
-                DragState.Design = null;
-                ImGui.Text($"Move folder \"{folder.Name}\"");
-            }
+                BeginGridDrag(item, $"Move folder \"{folder.Name}\"");
         }
 
         DropTarget(folder.Id);
@@ -801,15 +974,16 @@ public sealed class MainWindow : Window, IDisposable
     }
 
     /// <summary> A folder shape (tab, then body) in a square, with up to four thumbnails of its designs, like Explorer. </summary>
-    private void DrawFolderGraphic(ImDrawListPtr drawList, Vector2 start, float size, IEnumerable<DesignInfo> designsInside)
+    private void DrawFolderGraphic(ImDrawListPtr drawList, Vector2 start, float size, IEnumerable<DesignInfo> designsInside,
+        bool faded = false)
     {
         var scale    = ImGuiHelpers.GlobalScale;
         var rounding = 3 * scale;
         var bodyMin  = start + new Vector2(size * 0.06f, size * 0.24f);
         var bodyMax  = start + new Vector2(size * 0.94f, size * 0.88f);
-        drawList.AddRectFilled(start + new Vector2(size * 0.06f, size * 0.14f), start + new Vector2(size * 0.44f, size * 0.28f), FolderTab, rounding);
-        drawList.AddRectFilled(bodyMin, bodyMax, FolderBody, rounding);
-        drawList.AddRect(bodyMin, bodyMax, FolderEdge, rounding);
+        drawList.AddRectFilled(start + new Vector2(size * 0.06f, size * 0.14f), start + new Vector2(size * 0.44f, size * 0.28f), Fade(FolderTab, faded), rounding);
+        drawList.AddRectFilled(bodyMin, bodyMax, Fade(FolderBody, faded), rounding);
+        drawList.AddRect(bodyMin, bodyMax, Fade(FolderEdge, faded), rounding);
 
         var previews = designsInside
             .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
@@ -828,7 +1002,7 @@ public sealed class MainWindow : Window, IDisposable
         for (var i = 0; i < previews.Count; ++i)
         {
             var min = areaMin + new Vector2(i % 2 * (cell + gap), i / 2 * (cell + gap));
-            drawList.AddImageRounded(previews[i].Handle, min, min + new Vector2(cell), Vector2.Zero, Vector2.One, 0xFFFFFFFFu, rounding);
+            drawList.AddImageRounded(previews[i].Handle, min, min + new Vector2(cell), Vector2.Zero, Vector2.One, Fade(0xFFFFFFFFu, faded), rounding);
         }
     }
 
@@ -841,21 +1015,19 @@ public sealed class MainWindow : Window, IDisposable
 
         var lineHeight = ImGui.GetTextLineHeightWithSpacing();
         var start      = ImGui.GetCursorScreenPos();
-        if (ImGui.Selectable("##tile", selectedDesign == design.Id, ImGuiSelectableFlags.None, new Vector2(tile, tile + lineHeight)))
-        {
-            selectedDesign     = design.Id;
-            selectedFolderTile = null;
-        }
+        var item       = new GridItem(false, design.Id);
+        if (ImGui.Selectable("##tile", IsSelected(item), ImGuiSelectableFlags.None, new Vector2(tile, tile + lineHeight)))
+            ClickItem(item);
 
-        if (ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+        if (ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left) && !ImGui.GetIO().KeyCtrl && !ImGui.GetIO().KeyShift)
             OpenInGlamourer(design);
 
-        if (ImGui.IsItemHovered() && DragState.Design is null && DragState.Folder is null)
+        if (ImGui.IsItemHovered() && !DragState.IsDragging)
             ImGui.SetTooltip(design.Name);
 
         // The thumbnail if there is one, otherwise a square tinted with the design's Glamourer colour.
         // The design's colour stays as the border either way. A cut design is drawn faded, like in Explorer.
-        var faded    = clipDesign == design.Id && clipMode == ClipMode.Cut;
+        var faded    = clipMode == ClipMode.Cut && clipDesigns.Contains(design.Id);
         var drawList = ImGui.GetWindowDrawList();
         var rounding = 4 * ImGuiHelpers.GlobalScale;
         var border   = Fade(design.Color != 0 ? design.Color : ImGui.GetColorU32(ImGuiCol.Border), faded);
@@ -875,26 +1047,36 @@ public sealed class MainWindow : Window, IDisposable
         var textSize = ImGui.CalcTextSize(name);
         drawList.AddText(start + new Vector2((tile - textSize.X) / 2, tile + 2), Fade(ImGui.GetColorU32(ImGuiCol.Text), faded), name);
 
-        DrawDesignContextMenu(design);
+        DrawDesignContextMenu(design, item);
 
         using var source = ImRaii.DragDropSource();
         if (source.Success)
-        {
-            ImGui.SetDragDropPayload(DragState.DesignPayload, ReadOnlySpan<byte>.Empty);
-            DragState.Design = design.Id;
-            DragState.Folder = null;
-            ImGui.Text($"Move \"{design.Name}\"");
-        }
+            BeginGridDrag(item, $"Move \"{design.Name}\"");
     }
 
-    private void DrawDesignContextMenu(DesignInfo design)
+    /// <summary>
+    ///   A drag from a grid tile: a selected tile carries the whole selection, an unselected one becomes the
+    ///   selection and is dragged alone. Called every frame of the drag.
+    /// </summary>
+    private void BeginGridDrag(GridItem item, string singleLabel)
+    {
+        if (!IsSelected(item))
+            SelectOnly(item);
+
+        DragState.Set(selDesigns, selFolders);
+        ImGui.Text(SelectionCount > 1 ? $"Move {SelectionCount} items" : singleLabel);
+    }
+
+    private void DrawDesignContextMenu(DesignInfo design, GridItem item)
     {
         using var ctx = ImRaii.ContextPopupItem("##designContext");
         if (!ctx.Success)
             return;
 
-        selectedDesign = design.Id;
+        EnsureSelected(item);
         ImGui.TextDisabled(design.Name);
+        if (SelectionCount > 1)
+            ImGui.TextDisabled($"({SelectionCount} items selected)");
         ImGui.Separator();
 
         var loggedIn = Plugin.ClientState.IsLoggedIn;
@@ -910,10 +1092,7 @@ public sealed class MainWindow : Window, IDisposable
             ImGui.SetTooltip("Opens Glamourer's design tab with this design selected.");
 
         ImGui.Separator();
-        if (ImGui.MenuItem("Cut", "Ctrl+X"))
-            CutDesign(design.Id);
-        if (ImGui.MenuItem("Copy", "Ctrl+C"))
-            CopyDesign(design.Id);
+        DrawCutCopyMenuItems();
         ImGui.Separator();
 
         DrawThumbnailMenu(design, loggedIn);
@@ -941,58 +1120,77 @@ public sealed class MainWindow : Window, IDisposable
     private static uint Fade(uint color, bool faded)
         => faded ? (color & 0x00FFFFFFu) | ((uint)((color >> 24) * FadedAlpha) << 24) : color;
 
-    private void CutDesign(Guid designId)
+    /// <summary> Cut the selection: its designs and folders move when pasted. </summary>
+    private void CutSelection()
     {
-        clipDesign = designId;
-        clipMode   = ClipMode.Cut;
+        var items = SelectedItems();
+        if (items.Count == 0)
+            return;
+
+        clipDesigns = items.Where(i => !i.IsFolder).Select(i => i.Id).ToList();
+        clipFolders = items.Where(i => i.IsFolder).Select(i => i.Id).ToList();
+        clipMode    = ClipMode.Cut;
     }
 
-    private void CopyDesign(Guid designId)
+    /// <summary> Copy the selected designs. Folders can't be copied, so any selected folders are left out. </summary>
+    private void CopySelection()
     {
-        clipDesign = designId;
-        clipMode   = ClipMode.Copy;
+        var designs = SelectedItems().Where(i => !i.IsFolder).Select(i => i.Id).ToList();
+        if (designs.Count == 0)
+            return;
+
+        clipDesigns = designs;
+        clipFolders = [];
+        clipMode    = ClipMode.Copy;
     }
+
+    private bool CanCut
+        => SelectionCount > 0;
+
+    private bool CanCopy
+        => selDesigns.Count > 0;
 
     private bool CanPaste
-        => clipDesign is { } id && glamourer.Design(id) is not null;
+        => clipDesigns.Count > 0 || clipFolders.Count > 0;
 
-    /// <summary> Ctrl+X / Ctrl+C / Ctrl+V while this window is focused and nothing is being typed. </summary>
+    /// <summary> Ctrl+X / Ctrl+C / Ctrl+V / Ctrl+A while this window is focused and nothing is being typed. </summary>
     private void HandleClipboardKeys()
     {
         var io = ImGui.GetIO();
         if (!io.KeyCtrl || io.WantTextInput || !ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows))
             return;
 
-        if (ImGui.IsKeyPressed(ImGuiKey.X, false) && selectedDesign is { } cut)
-            CutDesign(cut);
-        else if (ImGui.IsKeyPressed(ImGuiKey.C, false) && selectedDesign is { } copy)
-            CopyDesign(copy);
+        if (ImGui.IsKeyPressed(ImGuiKey.X, false))
+            CutSelection();
+        else if (ImGui.IsKeyPressed(ImGuiKey.C, false))
+            CopySelection();
         else if (ImGui.IsKeyPressed(ImGuiKey.V, false) && CanPaste)
             Paste(selectedFolder);
+        else if (ImGui.IsKeyPressed(ImGuiKey.A, false))
+            SelectAll();
     }
 
     /// <summary> The Cut / Copy / Paste icon buttons of the toolbar. </summary>
     private void DrawClipboardButtons()
     {
-        var hasSelection = selectedDesign is { } s && glamourer.Design(s) is not null;
-        using (ImRaii.Disabled(!hasSelection))
+        using (ImRaii.Disabled(!CanCut))
         {
-            if (ImGuiComponents.IconButton("##clipCut", FontAwesomeIcon.Cut) && selectedDesign is { } cut)
-                CutDesign(cut);
+            if (ImGuiComponents.IconButton("##clipCut", FontAwesomeIcon.Cut))
+                CutSelection();
         }
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip("Cut (Ctrl+X)");
+            ImGui.SetTooltip(SelectionCount > 1 ? $"Cut {SelectionCount} items (Ctrl+X)" : "Cut (Ctrl+X)");
 
         ImGui.SameLine();
-        using (ImRaii.Disabled(!hasSelection))
+        using (ImRaii.Disabled(!CanCopy))
         {
-            if (ImGuiComponents.IconButton("##clipCopy", FontAwesomeIcon.Copy) && selectedDesign is { } copy)
-                CopyDesign(copy);
+            if (ImGuiComponents.IconButton("##clipCopy", FontAwesomeIcon.Copy))
+                CopySelection();
         }
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip("Copy (Ctrl+C)");
+            ImGui.SetTooltip(CopyTooltip());
 
         ImGui.SameLine();
         using (ImRaii.Disabled(!CanPaste))
@@ -1002,9 +1200,39 @@ public sealed class MainWindow : Window, IDisposable
         }
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip(CanPaste && glamourer.Design(clipDesign!.Value) is { } d
-                ? $"Paste \"{d.Name}\" into this folder (Ctrl+V)"
-                : "Paste (Ctrl+V)");
+            ImGui.SetTooltip(CanPaste ? $"Paste {ClipboardDescription()} into this folder (Ctrl+V)" : "Paste (Ctrl+V)");
+    }
+
+    private string CopyTooltip()
+    {
+        if (selDesigns.Count == 0)
+            return selFolders.Count > 0 ? "Copy (Ctrl+C)\nFolders can't be copied, only cut and pasted." : "Copy (Ctrl+C)";
+
+        var text = selDesigns.Count > 1 ? $"Copy {selDesigns.Count} designs (Ctrl+C)" : "Copy (Ctrl+C)";
+        return selFolders.Count > 0 ? text + "\nThe selected folders are left out: folders can't be copied." : text;
+    }
+
+    /// <summary> "\"Name\"" for one item on the clipboard, otherwise "N items". </summary>
+    private string ClipboardDescription()
+    {
+        var count = clipDesigns.Count + clipFolders.Count;
+        if (count != 1)
+            return $"{count} items";
+
+        var name = clipDesigns.Count == 1 ? glamourer.Design(clipDesigns[0])?.Name : folders.Get(clipFolders[0])?.Name;
+        return name is null ? "1 item" : $"\"{name}\"";
+    }
+
+    /// <summary> Cut and Copy for the selection, in a right-click menu. </summary>
+    private void DrawCutCopyMenuItems()
+    {
+        if (ImGui.MenuItem(SelectionCount > 1 ? $"Cut {SelectionCount} items" : "Cut", "Ctrl+X", false, CanCut))
+            CutSelection();
+
+        if (ImGui.MenuItem(selDesigns.Count > 1 ? $"Copy {selDesigns.Count} designs" : "Copy", "Ctrl+C", false, CanCopy))
+            CopySelection();
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled) && selFolders.Count > 0)
+            ImGui.SetTooltip(selDesigns.Count == 0 ? "Folders can't be copied, only cut and pasted." : "The selected folders are left out: folders can't be copied.");
     }
 
     private void DrawPasteMenuItem(Guid? targetFolder)
@@ -1013,62 +1241,87 @@ public sealed class MainWindow : Window, IDisposable
             Paste(targetFolder);
     }
 
-    /// <summary> Paste the clipboard's design into a folder (null = Home): move it if it was cut, copy it if copied. </summary>
+    /// <summary> Paste the clipboard into a folder (null = Home): move what was cut, copy what was copied. </summary>
     private void Paste(Guid? targetFolder)
     {
-        if (clipDesign is not { } id || glamourer.Design(id) is not { } design)
-        {
-            clipDesign = null;
-            return;
-        }
-
         if (clipMode == ClipMode.Cut)
         {
-            folders.AssignDesign(id, targetFolder);
-            clipDesign         = null;
-            selectedDesign     = id;
-            selectedFolderTile = null;
+            var moved = MoveItems(clipDesigns.ToList(), clipFolders.ToList(), targetFolder);
+            clipDesigns = [];
+            clipFolders = [];
+            if (targetFolder == selectedFolder)
+                SelectLater(moved);
             return;
         }
 
-        PasteCopy(design, targetFolder);
+        // Copies: one Glamourer design each. Names given out in this paste count as taken, so two copies never clash.
+        var pasted    = new List<GridItem>();
+        var newNames  = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var failed    = 0;
+        var sources   = clipDesigns.Select(glamourer.Design).OfType<DesignInfo>().ToList();
+        foreach (var design in sources)
+        {
+            if (PasteCopy(design, targetFolder, newNames, sources.Count == 1) is { } newId)
+                pasted.Add(new GridItem(false, newId));
+            else
+                ++failed;
+        }
+
+        if (pasted.Count > 0 && targetFolder == selectedFolder)
+            SelectLater(pasted);
+
+        if (sources.Count > 1)
+        {
+            if (failed == 0)
+                Notify.Success($"Pasted {Copies(pasted.Count)}.");
+            else
+                Notify.Warning($"Pasted {Copies(pasted.Count)}; {failed} couldn't be copied.");
+        }
     }
 
-    /// <summary> Create a copy of a design in Glamourer, file it in the folder and give it the same thumbnail. </summary>
-    private void PasteCopy(DesignInfo design, Guid? targetFolder)
+    /// <summary>
+    ///   Create a copy of a design in Glamourer, file it in the folder and give it the same thumbnail. Returns the new
+    ///   design's ID, or null if it failed. A failure is always reported; success only when <paramref name="announce"/>.
+    /// </summary>
+    private Guid? PasteCopy(DesignInfo design, Guid? targetFolder, HashSet<string> newNames, bool announce)
     {
         var data = glamourer.GetDesignJObject(design.Id);
         if (data is null)
         {
             Notify.Warning($"Couldn't read {design.Name} from Glamourer, so it wasn't copied.");
-            return;
+            return null;
         }
 
-        var name = CopyName(design.Name, targetFolder);
+        var name = CopyName(design.Name, targetFolder, newNames);
         var (result, newId) = glamourer.AddDesign(data.ToString(Newtonsoft.Json.Formatting.None), name);
         if (result != GlamourerApiEc.Success || newId == Guid.Empty)
         {
             Notify.Warning($"Couldn't copy {design.Name}: {Notify.Describe(result, design.Name)}");
-            return;
+            return null;
         }
 
+        newNames.Add(name);
         if (targetFolder is { } folder)
             folders.AssignDesign(newId, folder);
         thumbnails.CopyFrom(design.Id, newId);
-        selectedDesign     = newId;
-        selectedFolderTile = null;
-        Notify.Success($"Copied {design.Name} as {name}.");
+        if (announce)
+            Notify.Success($"Copied {design.Name} as {name}.");
+        return newId;
     }
+
+    private static string Copies(int count)
+        => count == 1 ? "1 copy" : $"{count} copies";
 
     /// <summary>
     /// The name for a pasted copy, like Explorer: unchanged if no design in the folder has it, otherwise
     /// "Name - Copy", then "Name - Copy (2)", "Name - Copy (3)" ...
     /// </summary>
-    private string CopyName(string name, Guid? targetFolder)
+    private string CopyName(string name, Guid? targetFolder, IReadOnlySet<string> alsoTaken)
     {
         var taken = glamourer.Designs
             .Where(d => folders.FolderOf(d.Id) == targetFolder)
             .Select(d => d.Name)
+            .Concat(alsoTaken)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (!taken.Contains(name))
             return name;
@@ -1166,8 +1419,7 @@ public sealed class MainWindow : Window, IDisposable
         folders.AssignDesign(design.Id, null);
         thumbnails.Remove(design.Id);
         automation.RemoveDesign(design.Id);
-        if (selectedDesign == design.Id)
-            selectedDesign = null;
+        selDesigns.Remove(design.Id);
         Notify.Success($"Deleted {design.Name} from Glamourer.");
     }
 
@@ -1430,8 +1682,7 @@ public sealed class MainWindow : Window, IDisposable
             }
             else if (folders.Create(nameParent, nameBuffer) is { } created)
             {
-                selectedFolder = created.Id;
-                selectedDesign = null;
+                SelectFolder(created.Id);
             }
 
             ImGui.CloseCurrentPopup();
@@ -1462,8 +1713,7 @@ public sealed class MainWindow : Window, IDisposable
         if (ImGui.Button("Delete"))
         {
             folders.Delete(folder.Id);
-            if (selectedFolderTile == folder.Id)
-                selectedFolderTile = null;
+            selFolders.Remove(folder.Id);
             ImGui.CloseCurrentPopup();
         }
 
@@ -1558,8 +1808,7 @@ public sealed class MainWindow : Window, IDisposable
 
         if (selectedFolder is { } folder)
             folders.AssignDesign(id, folder);
-        selectedDesign     = id;
-        selectedFolderTile = null;
+        SelectLater([new GridItem(false, id)]);
         Notify.Success($"Created {name} in Glamourer.");
     }
 

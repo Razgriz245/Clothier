@@ -36,7 +36,11 @@ with new features.
    captures the game frame (before ImGui is drawn; one automatic retry), saves a
    256px PNG in the plugin config directory, then restores the camera, lighting, the player and the UI. It refuses (with a
    message) when mounted, in combat, in a cutscene, in GPose or zoning. Portrait fill and space above the head
-   are settings. During every capture the time of day and weather are overridden on this client only
+   are settings. Loading counts as done only after >= 1 s (+ "Extra wait before the shot" setting) and once the
+   player has stayed drawn with no pending model loads (CharacterBase.HasModelInSlotLoaded /
+   HasModelFilesInSlotLoaded == 0; ignored with a Warning if they stay set 8 s while drawn) for 0.75 s and
+   20 frames (timeout 30 s); right before the shot the body
+   brightness must stop changing (readings 0.25 s apart, max 4 s). During every capture the time of day and weather are overridden on this client only
    (ThumbnailScene: Framework ClientTime Eorzea time override + EnvManager.ActiveWeather; settings, default
    noon + Clear Skies; held each frame, restored right after the shot). Make Thumbnail has two options: Regular, and Without equipment (after applying the design,
    every armour/accessory slot and the glasses are set to Nothing via SetItem/SetBonusItem with Once; weapons
@@ -49,10 +53,17 @@ with new features.
    only after a confirmation popup; refused while a thumbnail capture runs.
    Afterwards Clothier drops its folder mapping, thumbnail and automation entries for it.
 6. Cut / Copy (also toolbar icon buttons and Ctrl+X/C/V; Paste on empty space, folder tiles and the toolbar):
-   one design on an in-memory clipboard. Cut + Paste only moves it between Clothier folders (the tile is
-   faded while cut). Copy + Paste creates a new design IN GLAMOURER (GetDesignJObject → AddDesign, like
+   the grid selection on an in-memory clipboard. Cut + Paste only moves designs and folders between Clothier
+   folders (folders: CanMoveFolder, invalid ones skipped with a toast; tiles are
+   faded while cut). Folders are never copied (user decision); Copy takes only the selected designs.
+   Copy + Paste creates one new design per copied design IN GLAMOURER (GetDesignJObject → AddDesign, like
    New design), files it in the target folder and copies its thumbnail; if the name is taken in that folder
    it becomes "Name - Copy", "Name - Copy (2)" ... like Explorer.
+7. Multi-select in the grid: Ctrl-click toggles, Shift-click selects a range from the anchor (Ctrl+Shift adds),
+   Ctrl+A selects all, a click on empty space clears; the selection is pruned to what the grid shows. Dragging a
+   selected tile drags the whole selection (DragState holds lists; DesignPayload when only designs, so the
+   Automation drop zone accepts designs only). Right-click on an unselected tile makes it the selection; the
+   per-design actions (Apply, Edit, Thumbnail, Delete) still act on the right-clicked design.
 
 ## Tech
 - C#, Dalamud.NET.Sdk, ImGui via Dalamud's Windowing API

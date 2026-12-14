@@ -47,6 +47,9 @@ public class Configuration : IPluginConfiguration
     /// <summary> Brightness (median luma of the body, 0..1) the automatic adjustment aims for. </summary>
     public float ThumbnailTargetBrightness { get; set; } = 0.45f;
 
+    /// <summary> Extra seconds to wait for a design to load before a thumbnail is taken (for slow PCs). </summary>
+    public float ThumbnailExtraWait { get; set; }
+
     /// <summary> Time of day shown in thumbnails (on this client only, restored afterwards). </summary>
     public Clothier.Thumbnails.ThumbnailTime ThumbnailTime { get; set; } = Clothier.Thumbnails.ThumbnailTime.Noon;
 

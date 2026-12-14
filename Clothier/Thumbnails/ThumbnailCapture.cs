@@ -34,10 +34,21 @@ public sealed class ThumbnailCapture : IDisposable
 
     private const int    ReadyFramesNeeded = 20;  // consecutive "drawn" frames before the look counts as settled
     private const int    HiddenFramesNeeded = 2;  // frames rendered without the HUD before capturing
-    private static readonly TimeSpan LoadTimeout    = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan LoadTimeout     = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan MinLoadWait     = TimeSpan.FromSeconds(1.0);   // after applying, before "loaded" can count
+    private static readonly TimeSpan ReadyTimeNeeded = TimeSpan.FromSeconds(0.75);  // continuously ready for this long
+
+    private static readonly TimeSpan PendingGiveUp   = TimeSpan.FromSeconds(8);     // model load flags stuck while drawn
+
+    // WaitForLoad state.
+    private DateTime? readySince;
+    private DateTime? drawnSince;
+    private bool      warnedPending;
+    private bool      lastReady;
+    private ulong     lastModelsPending, lastFilesPending;
     private static readonly TimeSpan CaptureTimeout = TimeSpan.FromSeconds(3);  // per attempt; one retry
 
-    private enum Stage { Idle, WaitingForLoad, PositioningCamera, Framing, HidingUi, MeteringLight, Capturing, Saving }
+    private enum Stage { Idle, WaitingForLoad, PositioningCamera, Framing, HidingUi, MeteringLight, Stabilizing, Capturing, Saving }
 
     private readonly Configuration    config;
     private readonly GlamourerService glamourer;
@@ -199,6 +210,12 @@ public sealed class ThumbnailCapture : IDisposable
         // Time of day and weather change while the design loads and the camera moves.
         scene.Apply(config);
         Plugin.Log.Information($"Thumbnail: applied {target.Name} ({(outfit == ThumbnailOutfit.NoEquipment ? "without equipment" : "regular")}), waiting for it to load.");
+        readySince    = null;
+        drawnSince    = null;
+        warnedPending = false;
+        lastReady     = false;
+        stabilized = false;
+        stableTask = null;
         Enter(Stage.WaitingForLoad);
         return true;
     }
@@ -256,7 +273,7 @@ public sealed class ThumbnailCapture : IDisposable
     private void Step()
     {
         // Until the frame is captured, the game state must stay suitable (no combat, zoning, cutscenes ...).
-        if ((stage is Stage.WaitingForLoad or Stage.PositioningCamera or Stage.Framing or Stage.HidingUi or Stage.MeteringLight)
+        if ((stage is Stage.WaitingForLoad or Stage.PositioningCamera or Stage.Framing or Stage.HidingUi or Stage.MeteringLight or Stage.Stabilizing)
          && CaptureGuards.ConditionRefusal() is { } refusal)
         {
             Finish(refusal);
@@ -270,6 +287,7 @@ public sealed class ThumbnailCapture : IDisposable
             case Stage.Framing:           break; // the overlay calls Capture or Cancel
             case Stage.HidingUi:          camera.Hold(); HideUi(); break;
             case Stage.MeteringLight:     camera.Hold(); MeterLight(); break;
+            case Stage.Stabilizing:       camera.Hold(); Stabilize(); break;
             case Stage.Capturing:         camera.Hold(); WaitForCapture(); break;
             case Stage.Saving:         WaitForSave(); break;
         }
@@ -277,17 +295,56 @@ public sealed class ThumbnailCapture : IDisposable
 
     private void WaitForLoad()
     {
-        if (DateTime.UtcNow - stageStart > LoadTimeout)
+        var now = DateTime.UtcNow;
+        if (now - stageStart > LoadTimeout)
         {
-            Finish("Your character didn't finish loading the design in time.");
+            Finish("Your character took too long to load the design. "
+              + "On a slow PC, raise \"Extra wait before the shot\" in Clothier's settings.");
             return;
         }
 
-        frames = CaptureGuards.IsPlayerReady() ? frames + 1 : 0;
-        if (frames < ReadyFramesNeeded)
+        // Ready = drawn, no redraw pending, and no gear model files still loading. It has to stay that way for a
+        // while (in time, not just frames, so slow PCs get the same wait), and not before the redraw had a chance to start.
+        CaptureGuards.PlayerLoadState(out var drawn, out var modelsPending, out var filesPending);
+        if (drawn != lastReady || modelsPending != lastModelsPending || filesPending != lastFilesPending)
+        {
+            Plugin.Log.Debug($"Thumbnail: load state drawn={drawn}, models pending 0x{modelsPending:X}, files pending 0x{filesPending:X}.");
+            (lastReady, lastModelsPending, lastFilesPending) = (drawn, modelsPending, filesPending);
+        }
+
+        if (!drawn)
+        {
+            frames      = 0;
+            readySince  = null;
+            drawnSince  = null;
+            return;
+        }
+
+        // Safety net: if the "loads pending" flags never clear while the character is drawn, don't wait on them forever.
+        drawnSince ??= now;
+        var loading = modelsPending != 0 || filesPending != 0;
+        if (loading && now - drawnSince > PendingGiveUp)
+        {
+            if (!warnedPending)
+                Plugin.Log.Warning($"Thumbnail: model load flags stayed set (0x{modelsPending:X} / 0x{filesPending:X}) for {PendingGiveUp.TotalSeconds:0} s; ignoring them.");
+            warnedPending = true;
+            loading       = false;
+        }
+
+        if (loading)
+        {
+            frames     = 0;
+            readySince = null;
+            return;
+        }
+
+        ++frames;
+        readySince ??= now;
+        var minimumWait = MinLoadWait + TimeSpan.FromSeconds(Math.Clamp(config.ThumbnailExtraWait, 0f, 10f));
+        if (frames < ReadyFramesNeeded || now - readySince < ReadyTimeNeeded || now - stageStart < minimumWait)
             return;
 
-        Plugin.Log.Debug("Thumbnail: design loaded.");
+        Plugin.Log.Debug($"Thumbnail: design loaded after {(now - stageStart).TotalSeconds:0.0} s.");
         if (manual)
         {
             Enter(Stage.Framing);
@@ -533,12 +590,88 @@ public sealed class ThumbnailCapture : IDisposable
         return true;
     }
 
+    // ---------------------------------------------------------------- stabilizing
+
+    // Last check before the shot: the character's brightness must stop changing (textures still sharpening,
+    // gear still appearing on a slow PC). Two readings this far apart and this close count as stable.
+    private static readonly TimeSpan StableGap     = TimeSpan.FromSeconds(0.25);
+    private static readonly TimeSpan StableMaxWait = TimeSpan.FromSeconds(4);
+    private const float              StableLuma    = 0.01f;
+
+    private bool         stabilized;
+    private Task<float>? stableTask;
+    private float?       stableLast;
+    private DateTime     stableStart, stableNext;
+
+    private void StartStabilizing()
+    {
+        stableTask  = null;
+        stableLast  = null;
+        stableStart = DateTime.UtcNow;
+        stableNext  = stableStart;
+        Enter(Stage.Stabilizing);
+    }
+
+    private void Stabilize()
+    {
+        var now = DateTime.UtcNow;
+        if (now - stableStart > StableMaxWait)
+        {
+            Plugin.Log.Debug("Thumbnail: the picture was still changing after 4 s; capturing anyway.");
+            Stabilized();
+            return;
+        }
+
+        if (stableTask is null)
+        {
+            if (now >= stableNext)
+                stableTask = LightMeter.MeasureAsync(LightMeter.BodyColumn(rect, config.ThumbnailFill), cts!.Token);
+            return;
+        }
+
+        if (!stableTask.IsCompleted)
+            return;
+
+        var task = stableTask;
+        stableTask = null;
+        if (!task.IsCompletedSuccessfully)
+        {
+            // Can't read the frame: don't hold the shot up over it.
+            Plugin.Log.Debug(task.Exception, "Thumbnail: stability check failed; capturing anyway.");
+            Stabilized();
+            return;
+        }
+
+        var reading = task.Result;
+        if (stableLast is { } previous && MathF.Abs(reading - previous) < StableLuma)
+        {
+            Plugin.Log.Debug($"Thumbnail: picture stable after {(now - stableStart).TotalSeconds:0.0} s.");
+            Stabilized();
+            return;
+        }
+
+        stableLast = reading;
+        stableNext = now + StableGap;
+    }
+
+    private void Stabilized()
+    {
+        stabilized = true;
+        BeginCapture();
+    }
+
     // ---------------------------------------------------------------- capture
 
     private void BeginCapture()
     {
         if (LightingNeedsReapply())
             return;
+
+        if (!stabilized)
+        {
+            StartStabilizing();
+            return;
+        }
 
         var viewport = CaptureGuards.Viewport();
         var uv0      = Vector2.Clamp((rect.Min - viewport.Min) / viewport.Size, Vector2.Zero, Vector2.One);

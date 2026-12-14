@@ -264,16 +264,37 @@ public static unsafe class CaptureGuards
         return camera->CameraBase.SceneCamera.Position;
     }
 
-    /// <summary> Whether the local player has finished (re)drawing after an appearance change. </summary>
+    /// <summary>
+    /// Whether the local player has finished (re)drawing after an appearance change: drawn, not waiting for a redraw,
+    /// and no model files of the body still loading (gear swaps load new models without a full redraw).
+    /// </summary>
     public static bool IsPlayerReady()
+        => PlayerLoadState(out var drawn, out var modelsPending, out var filesPending) && drawn && modelsPending == 0 && filesPending == 0;
+
+    /// <summary>
+    /// The local player's draw state: <paramref name="drawn"/> = drawn and no redraw pending; the two bitmasks are the
+    /// body's model slots with loads still pending. Returns false if there is no player.
+    /// </summary>
+    public static bool PlayerLoadState(out bool drawn, out ulong modelsPending, out ulong filesPending)
     {
+        drawn         = false;
+        modelsPending = 0;
+        filesPending  = 0;
         if (Plugin.ObjectTable.LocalPlayer is not { } player || player.Address == nint.Zero)
             return false;
 
         var character = (Character*)player.Address;
-        return character->GameObject.DrawObject != null
-            && (ulong)character->GameObject.RenderFlags == 0
-            && character->GameObject.IsReadyToDraw();
+        drawn = character->GameObject.DrawObject != null
+             && (ulong)character->GameObject.RenderFlags == 0
+             && character->GameObject.IsReadyToDraw();
+        if (drawn && character->GameObject.DrawObject->Object.GetObjectType() == ObjectType.CharacterBase)
+        {
+            var body = (CharacterBase*)character->GameObject.DrawObject;
+            modelsPending = (ulong)body->HasModelInSlotLoaded;
+            filesPending  = (ulong)body->HasModelFilesInSlotLoaded;
+        }
+
+        return true;
     }
 
     /// <summary> Show or hide the game's HUD and nameplates, like Scroll Lock does. </summary>

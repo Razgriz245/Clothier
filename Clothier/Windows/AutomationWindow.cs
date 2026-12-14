@@ -315,16 +315,18 @@ public sealed class AutomationWindow : Window, IDisposable
     private void DrawDropZone(AutomationSet set)
     {
         using (ImRaii.PushColor(ImGuiCol.Button, ImGui.GetColorU32(ImGuiCol.FrameBg)))
-            ImGui.Button("Drop a design here to add it", new Vector2(-1, 2 * ImGui.GetFrameHeight()));
+            ImGui.Button("Drop designs here to add them", new Vector2(-1, 2 * ImGui.GetFrameHeight()));
 
         using var target = ImRaii.DragDropTarget();
-        if (!target.Success || DragState.Design is not { } design)
+        if (!target.Success || DragState.Designs.Count == 0)
             return;
 
+        // Only designs are accepted: a drag that also carries folders has the folder tag and is refused here.
         if (!ImGui.AcceptDragDropPayload(DragState.DesignPayload).IsNull)
         {
-            store.AddEntry(set, design);
-            DragState.Design = null;
+            foreach (var design in DragState.Designs)
+                store.AddEntry(set, design);
+            DragState.Clear();
         }
     }
 

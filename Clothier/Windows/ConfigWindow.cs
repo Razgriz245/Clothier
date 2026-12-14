@@ -55,6 +55,15 @@ public sealed class ConfigWindow : Window, IDisposable
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Room kept above the head for hair and hats, as a share of the portrait height.");
 
+        var extraWait = configuration.ThumbnailExtraWait;
+        if (ImGui.SliderFloat("Extra wait before the shot", ref extraWait, 0f, 10f, "%.1f s"))
+            configuration.ThumbnailExtraWait = extraWait;
+        if (ImGui.IsItemDeactivatedAfterEdit())
+            configuration.Save();
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Clothier waits for the design to load before taking a thumbnail.\n"
+              + "Raise this if thumbnails on your PC still show the old outfit.");
+
         DrawSceneSettings();
 
         var brighten = configuration.ThumbnailBrighten;
