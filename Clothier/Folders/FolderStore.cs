@@ -26,6 +26,10 @@ public sealed class FolderStore
     public IEnumerable<FolderEntry> Children(Guid? parentId)
         => config.Folders.Where(f => f.ParentId == parentId).OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase);
 
+    /// <summary> Every folder, at any depth. </summary>
+    public IEnumerable<FolderEntry> All()
+        => config.Folders;
+
     public bool HasChildren(Guid id)
         => config.Folders.Any(f => f.ParentId == id);
 

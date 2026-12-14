@@ -30,7 +30,11 @@ public enum ThumbnailOutfit
 /// </summary>
 public sealed class ThumbnailCapture : IDisposable
 {
-    public const int Size = 256;
+    /// <summary> Side of the saved picture shown in the preview pane. </summary>
+    public const int LargeSize = 512;
+
+    /// <summary> Side of the copy drawn on grid tiles and folder pictures (tiles go up to 256; no mipmaps, so a 512 would shimmer). </summary>
+    public const int SmallSize = 256;
 
     private const int    ReadyFramesNeeded = 20;  // consecutive "drawn" frames before the look counts as settled
     private const int    HiddenFramesNeeded = 2;  // frames rendered without the HUD before capturing
@@ -725,8 +729,9 @@ public sealed class ThumbnailCapture : IDisposable
         lighting.Restore();
         Restore();
 
-        fileName = ThumbnailStore.NewFileName(design!.Id);
-        saveTask = SaveAsync(task.Result, store.PathOf(fileName), cts!.Token);
+        var encoder = PickEncoder();
+        fileName = ThumbnailStore.NewFileName(design!.Id, encoder.Extension);
+        saveTask = SaveAsync(task.Result, encoder, store.PathOf(fileName), store.PathOf(ThumbnailStore.SmallNameOf(fileName)), cts!.Token);
         Enter(Stage.Saving);
     }
 
@@ -775,16 +780,42 @@ public sealed class ThumbnailCapture : IDisposable
         Finish(null);
     }
 
-    private static async Task SaveAsync(IDalamudTextureWrap captured, string path, CancellationToken token)
-    {
-        var png = Plugin.TextureReadbackProvider.GetSupportedImageEncoderInfos()
-            .FirstOrDefault(e => e.Extensions.Any(x => x.Equals(".png", StringComparison.OrdinalIgnoreCase)))
-         ?? throw new InvalidOperationException("No PNG encoder is available.");
+    /// <summary> The image format to save in: JPEG (photo-like renders compress far better), else PNG. </summary>
+    private readonly record struct ThumbnailEncoder(Guid Container, string Extension, bool IsJpeg);
 
-        // Both calls take ownership of the wrap they are given and dispose it when done.
-        var resized = await Plugin.TextureProvider.CreateFromExistingTextureAsync(captured,
-            new TextureModificationArgs { NewWidth = Size, NewHeight = Size }, false, "Clothier thumbnail", token);
-        await Plugin.TextureReadbackProvider.SaveToFileAsync(resized, png.ContainerGuid, path, null, false, token);
+    private static ThumbnailEncoder PickEncoder()
+    {
+        var encoders = Plugin.TextureReadbackProvider.GetSupportedImageEncoderInfos().ToList();
+        var jpeg = encoders.FirstOrDefault(e => e.Extensions.Any(x => x.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
+                                                                  || x.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)));
+        if (jpeg is not null)
+            return new ThumbnailEncoder(jpeg.ContainerGuid, ".jpg", true);
+
+        var png = encoders.FirstOrDefault(e => e.Extensions.Any(x => x.Equals(".png", StringComparison.OrdinalIgnoreCase)))
+         ?? throw new InvalidOperationException("No JPEG or PNG encoder is available.");
+        return new ThumbnailEncoder(png.ContainerGuid, ".png", false);
+    }
+
+    /// <summary> Saves the capture twice: <see cref="LargeSize"/> for the preview and <see cref="SmallSize"/> for the grid. </summary>
+    private static async Task SaveAsync(IDalamudTextureWrap captured, ThumbnailEncoder encoder, string largePath, string smallPath,
+        CancellationToken token)
+    {
+        System.Collections.Generic.Dictionary<string, object>? props = encoder.IsJpeg ? new() { ["ImageQuality"] = 0.9f } : null;
+
+        // The first resize takes ownership of the capture; the large wrap is kept open to make the small copy from.
+        var large = await Plugin.TextureProvider.CreateFromExistingTextureAsync(captured,
+            new TextureModificationArgs { NewWidth = LargeSize, NewHeight = LargeSize }, false, "Clothier thumbnail", token);
+        try
+        {
+            var small = await Plugin.TextureProvider.CreateFromExistingTextureAsync(large,
+                new TextureModificationArgs { NewWidth = SmallSize, NewHeight = SmallSize }, true, "Clothier thumbnail (grid)", token);
+            await Plugin.TextureReadbackProvider.SaveToFileAsync(small, encoder.Container, smallPath, props, false, token);
+            await Plugin.TextureReadbackProvider.SaveToFileAsync(large, encoder.Container, largePath, props, true, token);
+        }
+        finally
+        {
+            large.Dispose();
+        }
     }
 
     // ---------------------------------------------------------------- finish
@@ -898,6 +929,7 @@ public sealed class ThumbnailCapture : IDisposable
         try
         {
             File.Delete(store.PathOf(name));
+            File.Delete(store.PathOf(ThumbnailStore.SmallNameOf(name)));
         }
         catch (Exception ex)
         {

@@ -41,6 +41,8 @@ public sealed class MainWindow : Window, IDisposable
     private GridItem?       primary;            // the last-clicked item, shown in the preview pane
     private GridItem?       anchor;             // where a Shift-click range starts
     private List<GridItem>  gridOrder = [];     // the grid as last drawn: folders, then designs
+    private bool            scrollToPrimary;    // scroll the primary tile into view on the next draw
+    private ILookup<Guid?, DesignInfo> byFolder = Array.Empty<DesignInfo>().ToLookup(d => (Guid?)null);
     private readonly HashSet<Guid> revealInTree = [];
 
     // "New design" popup state.
@@ -146,8 +148,12 @@ public sealed class MainWindow : Window, IDisposable
         if (glamourer.IsAvailable)
             clipDesigns.RemoveAll(d => glamourer.Design(d) is null);
         clipFolders.RemoveAll(f => folders.Get(f) is null);
+        if (wearing is { } w && glamourer.IsAvailable && glamourer.Design(w.Id) is null)
+            wearing = null;
 
-        HandleClipboardKeys();
+        // One pass over all designs per frame: which designs are in which folder (tree counts and the grid).
+        byFolder = glamourer.Designs.ToLookup(d => folders.FolderOf(d.Id));
+
         DrawToolbar();
         DrawTreePane();
         ImGui.SameLine(0, 0);
@@ -180,59 +186,209 @@ public sealed class MainWindow : Window, IDisposable
         DrawNewDesignPopup();
         DrawImportPopup();
         DrawDeleteDesignPopup();
+        DrawDeleteManyPopup();
         DrawFolderThumbnailsPopup();
+    }
+
+    /// <summary> An icon button with a tooltip (shown even when disabled). Returns whether it was clicked. </summary>
+    private static bool ToolIcon(string id, FontAwesomeIcon icon, string tooltip, bool enabled = true)
+    {
+        bool clicked;
+        using (ImRaii.Disabled(!enabled))
+            clicked = ImGuiComponents.IconButton(id, icon);
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(tooltip);
+        return clicked;
     }
 
     private void DrawToolbar()
     {
-        if (ImGui.Button("Refresh"))
+        if (ToolIcon("##refresh", FontAwesomeIcon.Redo, "Refresh the design list from Glamourer."))
             glamourer.RequestRefresh();
 
         ImGui.SameLine();
-        if (ImGui.Button("New Folder"))
+        if (ToolIcon("##newFolder", FontAwesomeIcon.FolderPlus, "New folder here."))
             BeginCreate(selectedFolder);
 
         ImGui.SameLine();
-        if (ImGui.Button("Automation"))
+        if (ToolIcon("##automation", FontAwesomeIcon.Robot, "Automation sets."))
             openAutomation();
 
         ImGui.SameLine();
         var loggedIn = Plugin.ClientState.IsLoggedIn;
-        using (ImRaii.Disabled(!loggedIn || CaptureBusy || !glamourer.IsAvailable || !FolderDesigns(false).Any()))
-        {
-            if (ImGui.Button("Folder Thumbnails"))
-                BeginFolderThumbnails();
-        }
+        var canBatch = loggedIn && !CaptureBusy && glamourer.IsAvailable && FolderDesigns(false).Any();
+        if (ToolIcon("##folderThumbs", FontAwesomeIcon.Images,
+                !loggedIn   ? "Folder Thumbnails\nLog in to use this."
+              : CaptureBusy ? "Folder Thumbnails\nA thumbnail is being made."
+              : "Folder Thumbnails\nMake a thumbnail for every design in this folder.", canBatch))
+            BeginFolderThumbnails(FolderDesigns(false).Select(d => d.Id).ToList(), null);
 
-        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip(!loggedIn ? "Log in to use this."
-                : CaptureBusy          ? "A thumbnail is being made."
-                : "Make a thumbnail for every design in this folder.");
-
-        ImGui.SameLine();
-        if (ImGui.Button("Settings"))
+        ToolbarDivider();
+        if (ToolIcon("##settings", FontAwesomeIcon.Cog, "Settings."))
             openSettings();
 
         ImGui.SameLine();
-        if (ImGui.Button("Help"))
+        if (ToolIcon("##help", FontAwesomeIcon.QuestionCircle, "Help: a short guide to Clothier."))
             openHelp();
 
         ImGui.SameLine();
-        if (ImGui.Button(config.PreviewOpen ? "Hide Preview" : "Show Preview"))
+        if (ToolIcon("##preview", FontAwesomeIcon.Columns, config.PreviewOpen ? "Hide the preview pane." : "Show the preview pane."))
             TogglePreview();
 
-        // The search box, then the revert button against the right edge.
+        // Clipboard and undo.
+        ToolbarDivider();
+        DrawClipboardButtons();
         ImGui.SameLine();
+        if (ToolIcon("##undo", FontAwesomeIcon.Undo, UndoTooltip(), undo is not null))
+            Undo();
+
+        // The search box and its scope, then the revert button against the right edge.
+        ToolbarDivider();
         var style       = ImGui.GetStyle();
-        var revertWidth = ImGui.GetFrameHeight() + style.FramePadding.X * 2;
-        var searchRoom  = ImGui.GetContentRegionAvail().X - revertWidth - style.ItemSpacing.X;
+        var iconWidth   = ImGui.GetFrameHeight() + style.FramePadding.X * 2;
+        var searchRoom  = ImGui.GetContentRegionAvail().X - 2 * (iconWidth + style.ItemSpacing.X);
         ImGui.SetNextItemWidth(Math.Max(Math.Min(250 * ImGuiHelpers.GlobalScale, searchRoom), 50 * ImGuiHelpers.GlobalScale));
-        ImGui.InputTextWithHint("##search", "Search designs...", ref search, 128);
+        ImGui.InputTextWithHint("##search", config.SearchEverywhere ? "Search everywhere" : "Search this folder", ref search, 128);
+        ImGui.SameLine();
+        using (ImRaii.PushColor(ImGuiCol.Button, Theme.AccentSoft, config.SearchEverywhere))
+        {
+            if (ToolIcon("##searchScope", FontAwesomeIcon.Globe, config.SearchEverywhere
+                    ? "Searching every folder. Click to search only this folder."
+                    : "Searching this folder. Click to search every folder."))
+            {
+                config.SearchEverywhere = !config.SearchEverywhere;
+                config.Save();
+            }
+        }
+
         DrawRevertButton();
 
-        // Second row: the clipboard icons, and the folder-thumbnail progress while it runs.
-        DrawClipboardButtons();
+        // Second row: sort and filters, what you're trying on, and the folder-thumbnail progress.
+        ImGui.Spacing();
+        DrawSortAndFilters();
+        DrawWearingChip();
         DrawBatchProgress();
+        ImGui.Spacing();
+    }
+
+    /// <summary> A thin vertical line between toolbar groups, on the same row. </summary>
+    private static void ToolbarDivider()
+    {
+        var scale  = ImGuiHelpers.GlobalScale;
+        var gap    = 6 * scale;
+        ImGui.SameLine(0, gap);
+        var pos    = ImGui.GetCursorScreenPos();
+        var height = ImGui.GetFrameHeight();
+        ImGui.GetWindowDrawList().AddLine(pos + new Vector2(0, height * 0.15f), pos + new Vector2(0, height * 0.85f),
+            ImGui.GetColorU32(ImGuiCol.Separator), scale);
+        ImGui.Dummy(new Vector2(1, height));
+        ImGui.SameLine(0, gap);
+    }
+
+    private static readonly (GridSort Value, string Label)[] SortOptions =
+    [
+        (GridSort.NameAscending,  "Name (A to Z)"),
+        (GridSort.NameDescending, "Name (Z to A)"),
+        (GridSort.Color,          "Glamourer colour"),
+        (GridSort.ThumbnailFirst, "With thumbnail first"),
+    ];
+
+    private void DrawSortAndFilters()
+    {
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextUnformatted("Sort:");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(150 * ImGuiHelpers.GlobalScale);
+        var label = SortOptions.FirstOrDefault(o => o.Value == config.GridSort).Label ?? SortOptions[0].Label;
+        using (var combo = ImRaii.Combo("##gridSort", label))
+        {
+            if (combo.Success)
+            {
+                foreach (var (value, text) in SortOptions)
+                {
+                    if (ImGui.Selectable(text, value == config.GridSort))
+                    {
+                        config.GridSort = value;
+                        config.Save();
+                    }
+                }
+            }
+        }
+
+        ImGui.SameLine(0, 12 * ImGuiHelpers.GlobalScale);
+        var noThumb = config.FilterNoThumbnail;
+        if (ImGui.Checkbox("No thumbnail", ref noThumb))
+        {
+            config.FilterNoThumbnail = noThumb;
+            config.Save();
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Only show designs that don't have a thumbnail yet.");
+
+        ImGui.SameLine();
+        var inAutomation = config.FilterAutomation;
+        if (ImGui.Checkbox("Used in automation", ref inAutomation))
+        {
+            config.FilterAutomation = inAutomation;
+            config.Save();
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Only show designs used in one of your Clothier automation sets.");
+    }
+
+    // ---------------------------------------------------------------- trying designs on
+
+    /// <summary> The design last applied with Apply to Yourself, until reverted or dismissed. </summary>
+    private DesignInfo? wearing;
+
+    private void ApplyToSelf(DesignInfo design)
+    {
+        var result = glamourer.ApplyToSelf(design.Id);
+        NotifyApplyResult(design, result);
+        if (result == GlamourerApiEc.Success)
+            wearing = design;
+    }
+
+    /// <summary> "Wearing: X [Revert] [x]" after Apply to Yourself, so trying designs on is easy to undo. </summary>
+    private void DrawWearingChip()
+    {
+        if (wearing is not { } design)
+            return;
+
+        ImGui.SameLine(0, 20 * ImGuiHelpers.GlobalScale);
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextColored(Theme.Accent, $"Wearing: {design.Name}");
+        ImGui.SameLine();
+        using (ImRaii.Disabled(!Plugin.ClientState.IsLoggedIn || !glamourer.IsAvailable || CaptureBusy))
+        {
+            if (ImGui.SmallButton("Revert##wearing"))
+                RevertToAutomationState();
+        }
+
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip("Take it off: revert your character to their automation state.");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("x##wearingDismiss"))
+            wearing = null;
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Keep wearing it and hide this.");
+    }
+
+    /// <summary> Glamourer's revert-to-automation for the player, then Clothier's automation set on top. </summary>
+    private void RevertToAutomationState()
+    {
+        var result = glamourer.RevertToAutomation(GlamourerService.LocalPlayer);
+        if (result == GlamourerApiEc.Success)
+        {
+            automationService.RequestApply();
+            wearing = null;
+        }
+        else
+        {
+            Notify.Warning($"Couldn't revert to your automation state: {Notify.Describe(result)}");
+        }
     }
 
     /// <summary> Glamourer's "revert to automation" for the player, then Clothier's own automation set on top. </summary>
@@ -245,13 +401,7 @@ public sealed class MainWindow : Window, IDisposable
         using (ImRaii.Disabled(!loggedIn || !glamourer.IsAvailable || CaptureBusy))
         {
             if (ImGuiComponents.IconButton("##revertAutomation", FontAwesomeIcon.SyncAlt))
-            {
-                var result = glamourer.RevertToAutomation(GlamourerService.LocalPlayer);
-                if (result == GlamourerApiEc.Success)
-                    automationService.RequestApply();
-                else
-                    Notify.Warning($"Couldn't revert to your automation state: {Notify.Describe(result)}");
-            }
+                RevertToAutomationState();
         }
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
@@ -270,8 +420,15 @@ public sealed class MainWindow : Window, IDisposable
     private IEnumerable<DesignInfo> FolderDesigns(bool onlyMissing)
         => glamourer.Designs.Where(d => folders.FolderOf(d.Id) == selectedFolder && (!onlyMissing || !thumbnails.Has(d.Id)));
 
-    private void BeginFolderThumbnails()
+    // The designs the "Make Thumbnails" popup works on, and how to describe them ("in \"Casual\"" or "selected").
+    private List<Guid> batchDesigns = [];
+    private string     batchWhere   = string.Empty;
+
+    /// <summary> Ask before making thumbnails for these designs. <paramref name="label"/> null = the current folder. </summary>
+    private void BeginFolderThumbnails(List<Guid> designs, string? label)
     {
+        batchDesigns     = designs;
+        batchWhere       = label ?? (selectedFolder is { } f && folders.Get(f) is { } folder ? $"in \"{folder.Name}\"" : "in Home");
         batchOnlyMissing = false;
         batchOutfit      = ThumbnailOutfit.Regular;
         popupToOpen      = BatchPopupId;
@@ -279,15 +436,18 @@ public sealed class MainWindow : Window, IDisposable
 
     private void DrawFolderThumbnailsPopup()
     {
-        using var popup = ImRaii.PopupModal("Make Thumbnails for Folder" + BatchPopupId, ImGuiWindowFlags.AlwaysAutoResize);
+        using var popup = ImRaii.PopupModal("Make Thumbnails" + BatchPopupId, ImGuiWindowFlags.AlwaysAutoResize);
         if (!popup.Success)
             return;
 
-        var where   = selectedFolder is { } f && folders.Get(f) is { } folder ? $"\"{folder.Name}\"" : "Home";
-        var designs = FolderDesigns(batchOnlyMissing).OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        var designs = batchDesigns
+            .Select(glamourer.Design).OfType<DesignInfo>()
+            .Where(d => !batchOnlyMissing || !thumbnails.Has(d.Id))
+            .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
         var minutes = Math.Max(1, (int)Math.Ceiling(designs.Count * ThumbnailBatch.EstimatePerDesign.TotalMinutes));
 
-        ImGui.Text($"This makes a thumbnail for each of the {Plural(designs.Count, "design")} in {where}, one after another.");
+        ImGui.Text($"This makes a thumbnail for each of the {Plural(designs.Count, "design")} {batchWhere}, one after another.");
         ImGui.TextColored(ImGuiColors.DalamudYellow, $"This may take some time (about {Plural(minutes, "minute")}).");
         ImGui.TextColored(ImGuiColors.DalamudYellow, "Your camera and appearance are used for every shot and the HUD is hidden while it runs.\n"
           + "Stay out of combat and off mounts. You can stop at any time.");
@@ -342,7 +502,9 @@ public sealed class MainWindow : Window, IDisposable
     private void DrawTreePane()
     {
         var width = config.TreeWidth * ImGuiHelpers.GlobalScale;
+        using var padding = ImRaii.PushStyle(ImGuiStyleVar.WindowPadding, new Vector2(10 * ImGuiHelpers.GlobalScale));
         using var child = ImRaii.Child("##ClothierTree", new Vector2(width, 0), true);
+        padding.Pop();
         if (!child.Success)
             return;
 
@@ -362,7 +524,8 @@ public sealed class MainWindow : Window, IDisposable
         if (selectedFolder is null)
             flags |= ImGuiTreeNodeFlags.Selected;
 
-        ImGui.TreeNodeEx("Home##ClothierHome", flags);
+        ImGui.TreeNodeEx("      Home##ClothierHome", flags);
+        DecorateTreeRow(FontAwesomeIcon.Home, byFolder[null].Count());
         if (ImGui.IsItemClicked())
             SelectFolder(null);
         if (ImGui.IsItemHovered() && !DragState.IsDragging)
@@ -370,6 +533,26 @@ public sealed class MainWindow : Window, IDisposable
               + "Drop a design here to take it out of its folder, or a folder to move it to the top level.");
 
         DropTarget(null);
+    }
+
+    /// <summary> Draws an icon before the last tree row's name (which starts with spaces for it) and its count, dimmed, at the right. </summary>
+    private static void DecorateTreeRow(FontAwesomeIcon icon, int count)
+    {
+        var drawList = ImGui.GetWindowDrawList();
+        var min      = ImGui.GetItemRectMin();
+        var max      = ImGui.GetItemRectMax();
+        var style    = ImGui.GetStyle();
+        var textY    = min.Y + style.FramePadding.Y;
+        var iconX    = min.X + ImGui.GetTreeNodeToLabelSpacing();
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+            drawList.AddText(new Vector2(iconX, textY), Theme.AccentU32, icon.ToIconString());
+
+        if (count <= 0)
+            return;
+
+        var text = count.ToString();
+        var size = ImGui.CalcTextSize(text);
+        drawList.AddText(new Vector2(max.X - size.X - style.FramePadding.X, textY), Theme.Dim, text);
     }
 
     private void DrawFolderNode(FolderEntry folder)
@@ -382,7 +565,9 @@ public sealed class MainWindow : Window, IDisposable
         if (revealInTree.Remove(folder.Id))
             ImGui.SetNextItemOpen(true);
 
-        var open = ImGui.TreeNodeEx($"{folder.Name}##{folder.Id}", flags);
+        var count = byFolder[folder.Id].Count();
+        var open  = ImGui.TreeNodeEx($"      {folder.Name}##{folder.Id}", flags);
+        DecorateTreeRow(open && !flags.HasFlag(ImGuiTreeNodeFlags.Leaf) ? FontAwesomeIcon.FolderOpen : FontAwesomeIcon.Folder, count);
         if (ImGui.IsItemClicked() && !ImGui.IsItemToggledOpen())
             SelectFolder(folder.Id);
 
@@ -441,11 +626,17 @@ public sealed class MainWindow : Window, IDisposable
     /// </summary>
     private List<GridItem> MoveItems(IReadOnlyList<Guid> designIds, IReadOnlyList<Guid> folderIds, Guid? targetFolder)
     {
-        var moved = new List<GridItem>();
+        var moved       = new List<GridItem>();
+        var undoDesigns = new List<(Guid, Guid?)>();
+        var undoFolders = new List<(Guid, Guid?)>();
         foreach (var design in designIds)
         {
+            var from = folders.FolderOf(design);
             if (folders.AssignDesign(design, targetFolder))
+            {
                 moved.Add(new GridItem(false, design));
+                undoDesigns.Add((design, from));
+            }
         }
 
         var skipped = 0;
@@ -454,17 +645,70 @@ public sealed class MainWindow : Window, IDisposable
             if (folders.Get(folder) is not { } entry || entry.ParentId == targetFolder)
                 continue;
 
+            var from = entry.ParentId;
             if (folders.MoveFolder(folder, targetFolder))
+            {
                 moved.Add(new GridItem(true, folder));
+                undoFolders.Add((folder, from));
+            }
             else
+            {
                 ++skipped;
+            }
         }
+
+        if (moved.Count > 0)
+            undo = new UndoMove(moved.Count == 1 ? "the last move" : $"the last move ({moved.Count} items)", undoDesigns, undoFolders);
 
         if (skipped > 0)
             Notify.Warning(skipped == 1
                 ? "1 folder wasn't moved: a folder can't go into itself or a folder inside it."
                 : $"{skipped} folders weren't moved: a folder can't go into itself or a folder inside it.");
         return moved;
+    }
+
+    // ---------------------------------------------------------------- undo
+
+    /// <summary> Where moved items came from, so the last move can be undone. One level, in memory only. </summary>
+    private sealed record UndoMove(string Label, List<(Guid Design, Guid? From)> Designs, List<(Guid Folder, Guid? From)> Folders);
+
+    private UndoMove? undo;
+
+    private string UndoTooltip()
+        => undo is { } u
+            ? $"Undo {u.Label}"
+            : "Undo\nUndoes the last move of designs or folders. Copies, deletes and imports can't be undone.";
+
+    /// <summary> Put the items of the last move back where they were. </summary>
+    private void Undo()
+    {
+        if (undo is not { } last)
+            return;
+
+        undo = null;
+        var restored = new List<GridItem>();
+        foreach (var (design, from) in last.Designs)
+        {
+            if (from is { } f && folders.Get(f) is null)
+                continue; // its old folder has been deleted since
+
+            folders.AssignDesign(design, from);
+            restored.Add(new GridItem(false, design));
+        }
+
+        foreach (var (folder, from) in last.Folders)
+        {
+            if (folders.Get(folder) is null || from is { } p && folders.Get(p) is null)
+                continue;
+
+            folders.MoveFolder(folder, from);
+            restored.Add(new GridItem(true, folder));
+        }
+
+        SelectLater(restored);
+        var missed = last.Designs.Count + last.Folders.Count - restored.Count;
+        if (missed > 0)
+            Notify.Warning($"{Plural(missed, "item")} couldn't go back: their old folder no longer exists.");
     }
 
     private void SelectFolder(Guid? folder)
@@ -638,36 +882,68 @@ public sealed class MainWindow : Window, IDisposable
         using var group = ImRaii.Group();
         DrawAddressBar(width);
 
-        using var child = ImRaii.Child("##ClothierGrid", new Vector2(width, 0), true);
-        if (!child.Success)
-            return;
+        // Leave one line under the grid for the status line.
+        var statusHeight = ImGui.GetTextLineHeightWithSpacing();
+        // While Ctrl is held the wheel zooms the tiles instead of scrolling.
+        var gridFlags = ImGui.GetIO().KeyCtrl ? ImGuiWindowFlags.NoScrollWithMouse : ImGuiWindowFlags.None;
+        var padding = ImRaii.PushStyle(ImGuiStyleVar.WindowPadding, new Vector2(10 * ImGuiHelpers.GlobalScale));
+        using (var child = ImRaii.Child("##ClothierGrid", new Vector2(width, -statusHeight), true, gridFlags))
+        {
+            padding.Dispose();
+            if (child.Success)
+                DrawGridContents();
+        }
 
+        DrawStatusLine();
+    }
+
+    // What the grid shows this frame, for the status line.
+    private int  shownFolders;
+    private int  shownDesigns;
+    private bool gridFiltered;
+    private HashSet<Guid> automationUsed = [];
+
+    /// <summary> Search scope "Everywhere" with a search typed: results from every folder, with their paths. </summary>
+    private bool SearchingEverywhere
+        => config.SearchEverywhere && search.Length > 0;
+
+    private void DrawGridContents()
+    {
         if (!glamourer.IsAvailable)
         {
             ImGui.TextColored(ImGuiColors.DalamudYellow, glamourer.UnavailableReason ?? "Glamourer is not available.");
+            shownFolders = shownDesigns = 0;
             return;
         }
 
-        // One pass over all designs per frame: which designs are in which folder.
-        var byFolder = glamourer.Designs.ToLookup(d => folders.FolderOf(d.Id));
+        automationUsed = automation.Sets.SelectMany(s => s.Entries).Select(e => e.DesignId).ToHashSet();
+        var everywhere = SearchingEverywhere;
 
-        var subfolders = folders.Children(selectedFolder)
+        // Folders: the open folder's subfolders, or every folder matching the search.
+        var subfolders = (everywhere ? folders.All() : folders.Children(selectedFolder))
             .Where(f => search.Length == 0 || f.Name.Contains(search, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var designs = byFolder[selectedFolder]
-            .Where(d => search.Length == 0 || d.Name.Contains(search, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+        var designs = SortDesigns((everywhere ? glamourer.Designs : byFolder[selectedFolder])
+                .Where(d => search.Length == 0 || d.Name.Contains(search, StringComparison.OrdinalIgnoreCase))
+                .Where(d => !config.FilterNoThumbnail || !thumbnails.Has(d.Id))
+                .Where(d => !config.FilterAutomation || automationUsed.Contains(d.Id)))
             .ToList();
+
+        shownFolders = subfolders.Count;
+        shownDesigns = designs.Count;
+        gridFiltered = search.Length > 0 || config.FilterNoThumbnail || config.FilterAutomation;
 
         gridOrder = subfolders.Select(f => new GridItem(true, f.Id))
             .Concat(designs.Select(d => new GridItem(false, d.Id)))
             .ToList();
         PruneSelection();
+        HandleTileZoom();
 
         if (subfolders.Count == 0 && designs.Count == 0)
         {
-            ImGui.TextDisabled(search.Length > 0
-                ? "Nothing here matches the search."
+            ImGui.TextDisabled(gridFiltered
+                ? "Nothing matches the search or filters."
                 : selectedFolder is null
                     ? "No folders or unsorted designs. Right-click to create a folder or a design."
                     : "This folder is empty. Drag designs here, or right-click to create a folder or a design.");
@@ -695,14 +971,16 @@ public sealed class MainWindow : Window, IDisposable
         foreach (var folder in subfolders)
         {
             NextTile();
-            DrawFolderTile(folder, tile, byFolder);
+            DrawFolderTile(folder, tile, everywhere ? PathLabel(folder.ParentId) : null);
         }
 
         foreach (var design in designs)
         {
             NextTile();
-            DrawTile(design, tile);
+            DrawTile(design, tile, everywhere ? PathLabel(folders.FolderOf(design.Id)) : null);
         }
+
+        scrollToPrimary = false;
 
         // A plain click on empty space clears the selection, like Explorer (but not a click on the scrollbar).
         var io        = ImGui.GetIO();
@@ -712,6 +990,56 @@ public sealed class MainWindow : Window, IDisposable
             ClearSelection();
 
         DrawGridContextMenu();
+    }
+
+    private IEnumerable<DesignInfo> SortDesigns(IEnumerable<DesignInfo> designs)
+        => config.GridSort switch
+        {
+            GridSort.NameDescending => designs.OrderByDescending(d => d.Name, StringComparer.OrdinalIgnoreCase),
+            GridSort.Color          => designs.OrderBy(d => d.Color).ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase),
+            GridSort.ThumbnailFirst => designs.OrderBy(d => thumbnails.Has(d.Id) ? 0 : 1).ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase),
+            _                       => designs.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase),
+        };
+
+    /// <summary> "Home" or "Outfits > Casual": where an item lives, for search results from every folder. </summary>
+    private string PathLabel(Guid? folder)
+    {
+        var path = folders.PathTo(folder);
+        return path.Count == 0 ? "Home" : string.Join(" > ", path.Select(f => f.Name));
+    }
+
+    /// <summary> "38 designs · 4 folders · 3 selected" under the grid. </summary>
+    private void DrawStatusLine()
+    {
+        var text = $"{Plural(shownDesigns, "design")} · {Plural(shownFolders, "folder")}";
+        if (SelectionCount > 0)
+            text += $" · {SelectionCount} selected";
+        if (SearchingEverywhere)
+            text += " · searching every folder";
+        else if (gridFiltered)
+            text += " · filtered";
+        ImGui.TextDisabled(text);
+    }
+
+    // ---------------------------------------------------------------- grid keyboard and zoom
+
+    private DateTime zoomSaveAt = DateTime.MaxValue;
+
+    /// <summary> Ctrl + mouse wheel over the grid changes the tile size; saved once the wheel stops. </summary>
+    private void HandleTileZoom()
+    {
+        var io = ImGui.GetIO();
+        if (io.KeyCtrl && io.MouseWheel != 0 && ImGui.IsWindowHovered())
+        {
+            config.TileSize = Math.Clamp(config.TileSize + MathF.Sign(io.MouseWheel) * 8f, 64f, 256f);
+            zoomSaveAt      = DateTime.UtcNow.AddSeconds(1);
+        }
+
+        if (DateTime.UtcNow >= zoomSaveAt)
+        {
+            zoomSaveAt = DateTime.MaxValue;
+            config.Save();
+        }
     }
 
     /// <summary> Up button and a clickable breadcrumb of the current folder; every part accepts drops. </summary>
@@ -784,7 +1112,9 @@ public sealed class MainWindow : Window, IDisposable
     /// <summary> The selected design's thumbnail, large, with quick actions; or the selected folder's preview. </summary>
     private void DrawPreviewPane(float width)
     {
+        using var padding = ImRaii.PushStyle(ImGuiStyleVar.WindowPadding, new Vector2(10 * ImGuiHelpers.GlobalScale));
         using var child = ImRaii.Child("##ClothierPreview", new Vector2(width, 0), true);
+        padding.Pop();
         if (!child.Success)
             return;
 
@@ -794,13 +1124,13 @@ public sealed class MainWindow : Window, IDisposable
 
         if (SelectionCount > 1)
         {
-            ImGui.TextColored(ImGuiColors.DalamudViolet, $"{SelectionCount} items selected");
+            ImGui.TextColored(Theme.Accent, $"{SelectionCount} items selected");
             ImGui.Separator();
         }
 
         if (primary is { IsFolder: false, Id: var designId } && glamourer.Design(designId) is { } design)
         {
-            ImGui.TextWrapped(design.Name);
+            TitleText(design.Name);
             ImGui.Spacing();
 
             var start  = ImGui.GetCursorScreenPos();
@@ -823,6 +1153,7 @@ public sealed class MainWindow : Window, IDisposable
 
             var loggedIn = Plugin.ClientState.IsLoggedIn;
             var hasThumb = thumbnails.Has(design.Id);
+            Theme.SectionTitle("Thumbnail");
             using (ImRaii.Disabled(!loggedIn || CaptureBusy))
             {
                 if (ImGui.Button(hasThumb ? "Retake Thumbnail" : "Make Thumbnail"))
@@ -838,21 +1169,18 @@ public sealed class MainWindow : Window, IDisposable
                     capture.StartManual(design);
             }
 
+            Theme.SectionTitle("Wear");
             using (ImRaii.Disabled(!loggedIn))
             {
                 if (ImGui.Button("Apply to Yourself"))
-                    NotifyApplyResult(design, glamourer.ApplyToSelf(design.Id));
-            }
-
-            ImGui.SameLine();
-            if (ImGui.Button("Edit in Glamourer"))
-                OpenInGlamourer(design);
-
-            using (ImRaii.Disabled(!loggedIn))
-            {
+                    ApplyToSelf(design);
                 if (ImGui.Button("Apply to current Automation"))
                     BeginApplyToAutomation(design);
             }
+
+            Theme.SectionTitle("Glamourer");
+            if (ImGui.Button("Edit in Glamourer"))
+                OpenInGlamourer(design);
 
             if (!loggedIn)
                 ImGui.TextDisabled("Log in to use these.");
@@ -863,7 +1191,7 @@ public sealed class MainWindow : Window, IDisposable
 
         if (primary is { IsFolder: true, Id: var folderId } && folders.Get(folderId) is { } folder)
         {
-            ImGui.TextWrapped(folder.Name);
+            TitleText(folder.Name);
             var inside = glamourer.Designs.Where(d => folders.FolderOf(d.Id) == folderId).ToList();
             ImGui.TextDisabled($"{Plural(folders.Children(folderId).Count(), "folder")}, {Plural(inside.Count, "design")}");
             ImGui.Spacing();
@@ -881,16 +1209,18 @@ public sealed class MainWindow : Window, IDisposable
             ImGui.TextDisabled("Select a design to preview it.");
     }
 
+    /// <summary> A heading in the preview pane: the text at 1.25 times the normal size, wrapped. </summary>
+    private static void TitleText(string text)
+    {
+        ImGui.SetWindowFontScale(1.25f);
+        ImGui.TextWrapped(text);
+        ImGui.SetWindowFontScale(1f);
+    }
+
     /// <summary> The enabled Penumbra mods that change the design's gear; clicking one opens it in Penumbra. </summary>
     private void DrawPenumbraMods(DesignInfo design)
     {
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.AlignTextToFramePadding();
-        ImGui.TextDisabled("Penumbra mods");
-
-        var size = ImGuiComponents.GetIconButtonWithTextWidth(FontAwesomeIcon.SyncAlt, string.Empty);
-        ImGui.SameLine(Math.Max(ImGui.GetCursorPosX(), ImGui.GetWindowContentRegionMax().X - size));
+        Theme.SectionTitle("Penumbra mods");
         if (ImGuiComponents.IconButton("##penumbraRefresh", FontAwesomeIcon.SyncAlt))
             penumbra.MarkStale();
         if (ImGui.IsItemHovered())
@@ -898,7 +1228,11 @@ public sealed class MainWindow : Window, IDisposable
 
         var lookup = penumbra.ModsFor(design);
         if (lookup.CollectionName is { } collection)
-            ImGui.TextDisabled($"Enabled in \"{collection}\" and changing this design's gear:");
+        {
+            ImGui.SameLine();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextDisabled($"In \"{collection}\":");
+        }
         if (lookup.Reason is { } reason)
         {
             ImGui.TextWrapped(reason);
@@ -924,7 +1258,7 @@ public sealed class MainWindow : Window, IDisposable
             {
                 var end = ImGui.GetCursorPos();
                 ImGui.SetCursorPos(new Vector2(ImGui.GetWindowContentRegionMax().X - ImGui.CalcTextSize(priority).X, start.Y));
-                ImGui.TextColored(mod.Overridden ? ImGuiColors.DalamudYellow : ImGuiColors.HealerGreen, priority);
+                ImGui.TextColored(mod.Overridden ? ImGuiColors.DalamudYellow : Theme.Accent, priority);
                 ImGui.SetCursorPos(end);
             }
 
@@ -989,38 +1323,104 @@ public sealed class MainWindow : Window, IDisposable
         DrawPasteMenuItem(selectedFolder);
     }
 
-    // Folder colours (ABGR), close to Explorer's.
-    private const uint FolderBody = 0xFF3CC8F5;
-    private const uint FolderTab  = 0xFF1EA8DC;
-    private const uint FolderEdge = 0xFF1080B0;
+    // ---------------------------------------------------------------- cards
 
-    private void DrawFolderTile(FolderEntry folder, float tile, ILookup<Guid?, DesignInfo> byFolder)
+    /// <summary> Height of the name strip at the bottom of a card: the name, plus the folder path when searching everywhere. </summary>
+    private static float StripHeight(string? path)
+        => ImGui.GetTextLineHeight() * (path is null ? 1 : 2) + 6 * ImGuiHelpers.GlobalScale;
+
+    /// <summary> A tile's clickable area with no highlight of its own: the card draws its hover and selection. </summary>
+    private static bool CardSelectable(string id, bool selected, ImGuiSelectableFlags flags, float tile)
+    {
+        using var colors = ImRaii.PushColor(ImGuiCol.Header, 0u)
+            .Push(ImGuiCol.HeaderHovered, 0u)
+            .Push(ImGuiCol.HeaderActive, 0u);
+        return ImGui.Selectable(id, selected, flags, new Vector2(tile));
+    }
+
+    /// <summary> The name (and path) on a dark gradient strip over the bottom of a card. </summary>
+    private static void DrawNameStrip(ImDrawListPtr drawList, Vector2 min, float tile, string name, string? path, bool faded)
+    {
+        var scale  = ImGuiHelpers.GlobalScale;
+        var strip  = StripHeight(path);
+        var fade   = ImGui.GetTextLineHeight() * 0.8f;
+        var max    = min + new Vector2(tile);
+        var top    = max.Y - strip;
+        var dark   = Fade(0xC0000000u, faded);
+        var clear  = 0x00000000u;
+
+        // A short fade into the solid strip, which follows the card's rounded bottom corners.
+        drawList.AddRectFilledMultiColor(new Vector2(min.X, top - fade), new Vector2(max.X, top), clear, clear, dark, dark);
+        drawList.AddRectFilled(new Vector2(min.X, top), max, dark, Theme.CardRounding, ImDrawFlags.RoundCornersBottom);
+
+        var pad   = 4 * scale;
+        var label = Ellipsize(name, tile - 2 * pad);
+        var size  = ImGui.CalcTextSize(label);
+        drawList.AddText(new Vector2(min.X + (tile - size.X) / 2, top + 3 * scale), Fade(0xFFFFFFFFu, faded), label);
+        if (path is null)
+            return;
+
+        var where = Ellipsize(path, tile - 2 * pad);
+        var wSize = ImGui.CalcTextSize(where);
+        drawList.AddText(new Vector2(min.X + (tile - wSize.X) / 2, top + 3 * scale + ImGui.GetTextLineHeight()),
+            Fade(Theme.WithAlpha(0xFFFFFFFFu, 0.6f), faded), where);
+    }
+
+    /// <summary> The card's outline: accent and tint when selected, a lighter border when hovered. </summary>
+    private static void DrawCardFrame(ImDrawListPtr drawList, Vector2 min, float tile, bool selected, bool hovered, bool faded)
+    {
+        var max = min + new Vector2(tile);
+        if (selected)
+        {
+            drawList.AddRectFilled(min, max, Theme.AccentSoft, Theme.CardRounding);
+            drawList.AddRect(min, max, Theme.AccentU32, Theme.CardRounding, ImDrawFlags.None, 2 * ImGuiHelpers.GlobalScale);
+        }
+        else
+        {
+            drawList.AddRect(min, max, Fade(hovered ? Theme.CardBorderHover : Theme.CardBorder, faded), Theme.CardRounding);
+        }
+    }
+
+    private void ScrollIntoViewIfPrimary(GridItem item)
+    {
+        if (scrollToPrimary && primary == item)
+            ImGui.SetScrollHereY(0.5f);
+    }
+
+    private void DrawFolderTile(FolderEntry folder, float tile, string? path)
     {
         using var id = ImRaii.PushId(folder.Id.ToString());
 
-        var lineHeight = ImGui.GetTextLineHeightWithSpacing();
-        var start      = ImGui.GetCursorScreenPos();
-        var item       = new GridItem(true, folder.Id);
-        if (ImGui.Selectable("##folderTile", IsSelected(item), ImGuiSelectableFlags.AllowDoubleClick,
-                new Vector2(tile, tile + lineHeight)))
+        var start    = ImGui.GetCursorScreenPos();
+        var item     = new GridItem(true, folder.Id);
+        var selected = IsSelected(item);
+        if (CardSelectable("##folderTile", selected, ImGuiSelectableFlags.AllowDoubleClick, tile))
             ClickItem(item);
+        ScrollIntoViewIfPrimary(item);
 
-        var open = ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left);
-        if (ImGui.IsItemHovered() && !DragState.IsDragging)
+        var hovered = ImGui.IsItemHovered();
+        var open    = hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left);
+        if (hovered && !DragState.IsDragging)
         {
             var subfolderCount = folders.Children(folder.Id).Count();
             var designCount    = byFolder[folder.Id].Count();
-            ImGui.SetTooltip($"{folder.Name}\n{Plural(subfolderCount, "folder")}, {Plural(designCount, "design")}\nDouble-click to open.");
+            ImGui.SetTooltip($"{folder.Name}\n{(path is null ? string.Empty : $"In {path}\n")}"
+              + $"{Plural(subfolderCount, "folder")}, {Plural(designCount, "design")}\nDouble-click to open.");
         }
 
-        // A cut folder is drawn faded, like in Explorer.
+        // No card: the yellow folder with its name under it, and a soft highlight when hovered or selected.
+        // Cut folders are faded.
         var faded    = clipMode == ClipMode.Cut && clipFolders.Contains(folder.Id);
         var drawList = ImGui.GetWindowDrawList();
-        DrawFolderGraphic(drawList, start, tile, byFolder[folder.Id], faded);
+        var max      = start + new Vector2(tile);
+        if (selected)
+            drawList.AddRectFilled(start, max, Theme.AccentSoft, Theme.CardRounding);
+        else if (hovered)
+            drawList.AddRectFilled(start, max, ImGui.GetColorU32(ImGuiCol.HeaderHovered, 0.5f), Theme.CardRounding);
 
-        var name     = Ellipsize(folder.Name, tile);
-        var textSize = ImGui.CalcTextSize(name);
-        drawList.AddText(start + new Vector2((tile - textSize.X) / 2, tile + 2), Fade(ImGui.GetColorU32(ImGuiCol.Text), faded), name);
+        var art = tile - StripHeight(path);
+        DrawFolderGraphic(drawList, start + new Vector2((tile - art) / 2, 0), art, byFolder[folder.Id], faded);
+        DrawFolderName(drawList, start, tile, folder.Name, path, faded);
 
         using (var ctx = ImRaii.ContextPopupItem("##folderContext"))
         {
@@ -1031,14 +1431,23 @@ public sealed class MainWindow : Window, IDisposable
                 ImGui.Separator();
                 if (ImGui.MenuItem("Open"))
                     open = true;
+                if (path is not null && ImGui.MenuItem("Show in folder"))
+                    ShowInFolder(item, folder.ParentId);
                 ImGui.Separator();
                 DrawCutCopyMenuItems();
                 DrawPasteMenuItem(folder.Id);
                 ImGui.Separator();
-                if (ImGui.MenuItem("Rename"))
-                    BeginRename(folder);
-                if (ImGui.MenuItem("Delete"))
-                    BeginDelete(folder);
+                if (SelectionCount > 1)
+                {
+                    DrawSelectionMenuItems();
+                }
+                else
+                {
+                    if (ImGui.MenuItem("Rename"))
+                        BeginRename(folder);
+                    if (ImGui.MenuItem("Delete"))
+                        BeginDelete(folder);
+                }
             }
         }
 
@@ -1052,6 +1461,26 @@ public sealed class MainWindow : Window, IDisposable
 
         if (open)
             Navigate(folder.Id);
+    }
+
+    // Folder colours (ABGR), close to Explorer's.
+    private const uint FolderBody = 0xFF3CC8F5;
+    private const uint FolderTab  = 0xFF1EA8DC;
+    private const uint FolderEdge = 0xFF1080B0;
+
+    /// <summary> The folder's name (and path) centred under its picture, in the normal text colour. </summary>
+    private static void DrawFolderName(ImDrawListPtr drawList, Vector2 min, float tile, string name, string? path, bool faded)
+    {
+        var pad  = 4 * ImGuiHelpers.GlobalScale;
+        var top  = min.Y + tile - StripHeight(path) + 3 * ImGuiHelpers.GlobalScale;
+        var text = Ellipsize(name, tile - 2 * pad);
+        drawList.AddText(new Vector2(min.X + (tile - ImGui.CalcTextSize(text).X) / 2, top), Fade(ImGui.GetColorU32(ImGuiCol.Text), faded), text);
+        if (path is null)
+            return;
+
+        var where = Ellipsize(path, tile - 2 * pad);
+        drawList.AddText(new Vector2(min.X + (tile - ImGui.CalcTextSize(where).X) / 2, top + ImGui.GetTextLineHeight()),
+            Fade(Theme.Dim, faded), where);
     }
 
     /// <summary> A folder shape (tab, then body) in a square, with up to four thumbnails of its designs, like Explorer. </summary>
@@ -1068,7 +1497,7 @@ public sealed class MainWindow : Window, IDisposable
 
         var previews = designsInside
             .OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(d => thumbnails.Texture(d.Id))
+            .Select(d => thumbnails.GridTexture(d.Id))
             .OfType<Dalamud.Interface.Textures.TextureWraps.IDalamudTextureWrap>()
             .Take(4)
             .ToList();
@@ -1090,49 +1519,118 @@ public sealed class MainWindow : Window, IDisposable
     private static string Plural(int count, string noun)
         => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
 
-    private void DrawTile(DesignInfo design, float tile)
+    private void DrawTile(DesignInfo design, float tile, string? path)
     {
         using var id = ImRaii.PushId(design.Id.ToString());
 
-        var lineHeight = ImGui.GetTextLineHeightWithSpacing();
-        var start      = ImGui.GetCursorScreenPos();
-        var item       = new GridItem(false, design.Id);
-        if (ImGui.Selectable("##tile", IsSelected(item), ImGuiSelectableFlags.None, new Vector2(tile, tile + lineHeight)))
+        var start    = ImGui.GetCursorScreenPos();
+        var item     = new GridItem(false, design.Id);
+        var selected = IsSelected(item);
+        if (CardSelectable("##tile", selected, ImGuiSelectableFlags.None, tile))
             ClickItem(item);
+        ScrollIntoViewIfPrimary(item);
 
-        if (ImGui.IsItemHovered() && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left) && !ImGui.GetIO().KeyCtrl && !ImGui.GetIO().KeyShift)
+        var hovered = ImGui.IsItemHovered();
+        if (hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left) && !ImGui.GetIO().KeyCtrl && !ImGui.GetIO().KeyShift)
             OpenInGlamourer(design);
 
-        if (ImGui.IsItemHovered() && !DragState.IsDragging)
-            ImGui.SetTooltip(design.Name);
+        var texture = thumbnails.GridTexture(design.Id);
+        if (hovered && !DragState.IsDragging)
+            DrawTileTooltip(design, path);
 
-        // The thumbnail if there is one, otherwise a square tinted with the design's Glamourer colour.
-        // The design's colour stays as the border either way. A cut design is drawn faded, like in Explorer.
+        // Card: shadow, the thumbnail (or a plain fill with a light tint of the design's Glamourer colour), a stripe
+        // of that colour on the left edge, the name strip, then the outline. A cut design is drawn faded.
         var faded    = clipMode == ClipMode.Cut && clipDesigns.Contains(design.Id);
         var drawList = ImGui.GetWindowDrawList();
-        var rounding = 4 * ImGuiHelpers.GlobalScale;
-        var border   = Fade(design.Color != 0 ? design.Color : ImGui.GetColorU32(ImGuiCol.Border), faded);
-        if (thumbnails.Texture(design.Id) is { } texture)
+        var scale    = ImGuiHelpers.GlobalScale;
+        var max      = start + new Vector2(tile);
+        Theme.Shadowed(drawList, start, max, faded ? 0.4f : 1f);
+        if (texture is not null)
         {
-            drawList.AddImageRounded(texture.Handle, start, start + new Vector2(tile), Vector2.Zero, Vector2.One, Fade(0xFFFFFFFFu, faded), rounding);
+            drawList.AddImageRounded(texture.Handle, start, max, Vector2.Zero, Vector2.One, Fade(0xFFFFFFFFu, faded), Theme.CardRounding);
         }
         else
         {
-            var fill = Fade((border & 0x00FFFFFFu) | 0x40000000u, faded);
-            drawList.AddRectFilled(start, start + new Vector2(tile), fill, rounding);
+            drawList.AddRectFilled(start, max, Fade(ImGui.GetColorU32(ImGuiCol.FrameBg) | 0xFF000000u, faded), Theme.CardRounding);
+            if (design.Color != 0)
+                drawList.AddRectFilled(start, max, Fade((design.Color & 0x00FFFFFFu) | 0x30000000u, faded), Theme.CardRounding);
         }
 
-        drawList.AddRect(start, start + new Vector2(tile), border, rounding);
+        if (design.Color != 0)
+            drawList.AddRectFilled(start, new Vector2(start.X + 3 * scale, max.Y), Fade(design.Color | 0xFF000000u, faded),
+                Theme.CardRounding, ImDrawFlags.RoundCornersLeft);
 
-        var name     = Ellipsize(design.Name, tile);
-        var textSize = ImGui.CalcTextSize(name);
-        drawList.AddText(start + new Vector2((tile - textSize.X) / 2, tile + 2), Fade(ImGui.GetColorU32(ImGuiCol.Text), faded), name);
+        DrawNameStrip(drawList, start, tile, design.Name, path, faded);
+        DrawCardFrame(drawList, start, tile, selected, hovered, faded);
+        DrawTileBadges(drawList, start, tile, design);
+        DrawBatchMarker(drawList, start, tile, design.Id);
 
-        DrawDesignContextMenu(design, item);
+        DrawDesignContextMenu(design, item, path);
 
         using var source = ImRaii.DragDropSource();
         if (source.Success)
             BeginGridDrag(item, $"Move \"{design.Name}\"");
+    }
+
+    /// <summary> The design's name, where it is (search results), and the automation sets that use it. </summary>
+    private void DrawTileTooltip(DesignInfo design, string? path)
+    {
+        var lines = new List<string> { design.Name };
+        if (path is not null)
+            lines.Add($"In {path}");
+        if (automationUsed.Contains(design.Id))
+        {
+            var sets = automation.Sets.Where(s => s.Entries.Any(e => e.DesignId == design.Id)).Select(s => s.Name).Distinct();
+            lines.Add($"Used in automation: {string.Join(", ", sets)}");
+        }
+
+        ImGui.SetTooltip(string.Join("\n", lines));
+    }
+
+    /// <summary> A small icon on a dark rounded chip, at a corner of a card. </summary>
+    private static void DrawChipIcon(ImDrawListPtr drawList, FontAwesomeIcon icon, Vector2 min, uint color)
+    {
+        var scale = ImGuiHelpers.GlobalScale;
+        using var font = ImRaii.PushFont(UiBuilder.IconFont);
+        var text = icon.ToIconString();
+        var size = ImGui.CalcTextSize(text);
+        var pad  = 3 * scale;
+        drawList.AddRectFilled(min, min + size + new Vector2(2 * pad), 0xB0000000u, 4 * scale);
+        drawList.AddText(min + new Vector2(pad), color, text);
+    }
+
+    /// <summary> The "used in automation" robot in the card's top-right corner. </summary>
+    private void DrawTileBadges(ImDrawListPtr drawList, Vector2 start, float tile, DesignInfo design)
+    {
+        if (!automationUsed.Contains(design.Id) || tile < 64 * ImGuiHelpers.GlobalScale)
+            return;
+
+        float width;
+        using (ImRaii.PushFont(UiBuilder.IconFont))
+            width = ImGui.CalcTextSize(FontAwesomeIcon.Robot.ToIconString()).X;
+        var pad = 4 * ImGuiHelpers.GlobalScale;
+        DrawChipIcon(drawList, FontAwesomeIcon.Robot, new Vector2(start.X + tile - width - 3 * pad, start.Y + pad), Theme.AccentU32);
+    }
+
+    /// <summary> During Folder Thumbnails: a pulsing accent outline and camera on the design being shot, a check on finished ones. </summary>
+    private void DrawBatchMarker(ImDrawListPtr drawList, Vector2 start, float tile, Guid designId)
+    {
+        if (!batch.IsRunning)
+            return;
+
+        var scale = ImGuiHelpers.GlobalScale;
+        var pad   = 4 * scale;
+        if (batch.CurrentId == designId)
+        {
+            var pulse = 0.5f + 0.5f * MathF.Sin((float)ImGui.GetTime() * 6f);
+            drawList.AddRect(start, start + new Vector2(tile), Theme.WithAlpha(Theme.AccentU32, 0.45f + 0.55f * pulse),
+                Theme.CardRounding, ImDrawFlags.None, 3 * scale);
+            DrawChipIcon(drawList, FontAwesomeIcon.Camera, start + new Vector2(pad), Theme.AccentU32);
+        }
+        else if (batch.Finished.Contains(designId))
+        {
+            DrawChipIcon(drawList, FontAwesomeIcon.Check, start + new Vector2(pad), Theme.AccentU32);
+        }
     }
 
     /// <summary>
@@ -1148,7 +1646,16 @@ public sealed class MainWindow : Window, IDisposable
         ImGui.Text(SelectionCount > 1 ? $"Move {SelectionCount} items" : singleLabel);
     }
 
-    private void DrawDesignContextMenu(DesignInfo design, GridItem item)
+    /// <summary> Clear the search and open the folder an item lives in, with the item selected. </summary>
+    private void ShowInFolder(GridItem item, Guid? folder)
+    {
+        search = string.Empty;
+        Navigate(folder);
+        SelectLater([item]);
+        scrollToPrimary = true;
+    }
+
+    private void DrawDesignContextMenu(DesignInfo design, GridItem item, string? path)
     {
         using var ctx = ImRaii.ContextPopupItem("##designContext");
         if (!ctx.Success)
@@ -1162,7 +1669,7 @@ public sealed class MainWindow : Window, IDisposable
 
         var loggedIn = Plugin.ClientState.IsLoggedIn;
         if (PlayerMenuItem("Apply to Yourself", loggedIn))
-            NotifyApplyResult(design, glamourer.ApplyToSelf(design.Id));
+            ApplyToSelf(design);
 
         if (PlayerMenuItem("Apply to current Automation", loggedIn))
             BeginApplyToAutomation(design);
@@ -1172,9 +1679,18 @@ public sealed class MainWindow : Window, IDisposable
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip("Opens Glamourer's design tab with this design selected.");
 
+        if (path is not null && ImGui.MenuItem("Show in folder"))
+            ShowInFolder(item, folders.FolderOf(design.Id));
+
         ImGui.Separator();
         DrawCutCopyMenuItems();
         ImGui.Separator();
+
+        if (SelectionCount > 1)
+        {
+            DrawSelectionMenuItems();
+            return;
+        }
 
         DrawThumbnailMenu(design, loggedIn);
 
@@ -1182,7 +1698,7 @@ public sealed class MainWindow : Window, IDisposable
         {
             ImGui.Separator();
             if (ImGui.MenuItem("Remove from folder"))
-                folders.AssignDesign(design.Id, null);
+                MoveItems([design.Id], [], null);
         }
 
         ImGui.Separator();
@@ -1190,6 +1706,30 @@ public sealed class MainWindow : Window, IDisposable
         {
             if (ImGui.MenuItem("Delete design"))
                 BeginDeleteDesign(design);
+        }
+    }
+
+    /// <summary> Bulk actions for a multi-selection, in either tile's right-click menu. </summary>
+    private void DrawSelectionMenuItems()
+    {
+        var designs  = SelectedItems().Where(i => !i.IsFolder).Select(i => i.Id).ToList();
+        var loggedIn = Plugin.ClientState.IsLoggedIn;
+
+        if (designs.Count > 0)
+        {
+            if (PlayerMenuItem($"Make Thumbnails for {Plural(designs.Count, "selected design")}", loggedIn && !CaptureBusy))
+                BeginFolderThumbnails(designs, designs.Count == 1 ? "selected" : "that are selected");
+
+            var filed = designs.Where(d => folders.FolderOf(d) is not null).ToList();
+            if (filed.Count > 0 && ImGui.MenuItem($"Remove {Plural(filed.Count, "design")} from their folders"))
+                MoveItems(filed, [], null);
+            ImGui.Separator();
+        }
+
+        using (ImRaii.PushColor(ImGuiCol.Text, ImGuiColors.DalamudRed))
+        {
+            if (ImGui.MenuItem($"Delete {SelectionCount} items"))
+                BeginDeleteSelection();
         }
     }
 
@@ -1234,23 +1774,6 @@ public sealed class MainWindow : Window, IDisposable
     private bool CanPaste
         => clipDesigns.Count > 0 || clipFolders.Count > 0;
 
-    /// <summary> Ctrl+X / Ctrl+C / Ctrl+V / Ctrl+A while this window is focused and nothing is being typed. </summary>
-    private void HandleClipboardKeys()
-    {
-        var io = ImGui.GetIO();
-        if (!io.KeyCtrl || io.WantTextInput || !ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows))
-            return;
-
-        if (ImGui.IsKeyPressed(ImGuiKey.X, false))
-            CutSelection();
-        else if (ImGui.IsKeyPressed(ImGuiKey.C, false))
-            CopySelection();
-        else if (ImGui.IsKeyPressed(ImGuiKey.V, false) && CanPaste)
-            Paste(selectedFolder);
-        else if (ImGui.IsKeyPressed(ImGuiKey.A, false))
-            SelectAll();
-    }
-
     /// <summary> The Cut / Copy / Paste icon buttons of the toolbar. </summary>
     private void DrawClipboardButtons()
     {
@@ -1261,7 +1784,7 @@ public sealed class MainWindow : Window, IDisposable
         }
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip(SelectionCount > 1 ? $"Cut {SelectionCount} items (Ctrl+X)" : "Cut (Ctrl+X)");
+            ImGui.SetTooltip(SelectionCount > 1 ? $"Cut {SelectionCount} items" : "Cut");
 
         ImGui.SameLine();
         using (ImRaii.Disabled(!CanCopy))
@@ -1281,15 +1804,15 @@ public sealed class MainWindow : Window, IDisposable
         }
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip(CanPaste ? $"Paste {ClipboardDescription()} into this folder (Ctrl+V)" : "Paste (Ctrl+V)");
+            ImGui.SetTooltip(CanPaste ? $"Paste {ClipboardDescription()} into this folder" : "Paste");
     }
 
     private string CopyTooltip()
     {
         if (selDesigns.Count == 0)
-            return selFolders.Count > 0 ? "Copy (Ctrl+C)\nFolders can't be copied, only cut and pasted." : "Copy (Ctrl+C)";
+            return selFolders.Count > 0 ? "Copy\nFolders can't be copied, only cut and pasted." : "Copy";
 
-        var text = selDesigns.Count > 1 ? $"Copy {selDesigns.Count} designs (Ctrl+C)" : "Copy (Ctrl+C)";
+        var text = selDesigns.Count > 1 ? $"Copy {selDesigns.Count} designs" : "Copy";
         return selFolders.Count > 0 ? text + "\nThe selected folders are left out: folders can't be copied." : text;
     }
 
@@ -1307,10 +1830,10 @@ public sealed class MainWindow : Window, IDisposable
     /// <summary> Cut and Copy for the selection, in a right-click menu. </summary>
     private void DrawCutCopyMenuItems()
     {
-        if (ImGui.MenuItem(SelectionCount > 1 ? $"Cut {SelectionCount} items" : "Cut", "Ctrl+X", false, CanCut))
+        if (ImGui.MenuItem(SelectionCount > 1 ? $"Cut {SelectionCount} items" : "Cut", string.Empty, false, CanCut))
             CutSelection();
 
-        if (ImGui.MenuItem(selDesigns.Count > 1 ? $"Copy {selDesigns.Count} designs" : "Copy", "Ctrl+C", false, CanCopy))
+        if (ImGui.MenuItem(selDesigns.Count > 1 ? $"Copy {selDesigns.Count} designs" : "Copy", string.Empty, false, CanCopy))
             CopySelection();
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled) && selFolders.Count > 0)
             ImGui.SetTooltip(selDesigns.Count == 0 ? "Folders can't be copied, only cut and pasted." : "The selected folders are left out: folders can't be copied.");
@@ -1318,7 +1841,7 @@ public sealed class MainWindow : Window, IDisposable
 
     private void DrawPasteMenuItem(Guid? targetFolder)
     {
-        if (ImGui.MenuItem("Paste", "Ctrl+V", false, CanPaste))
+        if (ImGui.MenuItem("Paste", string.Empty, false, CanPaste))
             Paste(targetFolder);
     }
 
@@ -1481,27 +2004,121 @@ public sealed class MainWindow : Window, IDisposable
     }
 
     /// <summary> Delete a design in Glamourer, then drop everything Clothier kept for it. </summary>
-    private void DeleteDesign(DesignInfo design)
+    private bool DeleteDesign(DesignInfo design, bool quiet = false)
     {
         // Re-check: a capture may have started while the popup was open.
         if (CaptureBusy)
         {
             Notify.Warning($"{design.Name} is in use right now, so it wasn't deleted.");
-            return;
+            return false;
         }
 
         var result = glamourer.DeleteDesign(design.Id);
         if (result != GlamourerApiEc.Success)
         {
             Notify.Warning($"Couldn't delete {design.Name}: {Notify.Describe(result, design.Name)}");
-            return;
+            return false;
         }
 
         folders.AssignDesign(design.Id, null);
         thumbnails.Remove(design.Id);
         automation.RemoveDesign(design.Id);
         selDesigns.Remove(design.Id);
-        Notify.Success($"Deleted {design.Name} from Glamourer.");
+        if (wearing?.Id == design.Id)
+            wearing = null;
+        if (!quiet)
+            Notify.Success($"Deleted {design.Name} from Glamourer.");
+        return true;
+    }
+
+    // ---------------------------------------------------------------- delete a selection
+
+    private const string DeleteManyPopupId = "###ClothierDeleteMany";
+    private List<Guid> deleteManyDesigns = [];
+    private List<Guid> deleteManyFolders = [];
+
+    /// <summary> Delete key / "Delete N items": one item uses its usual dialog, several get one confirmation. </summary>
+    private void BeginDeleteSelection()
+    {
+        var items = SelectedItems();
+        if (items.Count == 1)
+        {
+            if (items[0].IsFolder && folders.Get(items[0].Id) is { } folder)
+                BeginDelete(folder);
+            else if (!items[0].IsFolder && glamourer.Design(items[0].Id) is { } design)
+                BeginDeleteDesign(design);
+            return;
+        }
+
+        if (items.Count == 0)
+            return;
+
+        if (CaptureBusy)
+        {
+            Notify.Warning("A thumbnail is being made. Wait for it to finish first.");
+            return;
+        }
+
+        deleteManyDesigns = items.Where(i => !i.IsFolder).Select(i => i.Id).ToList();
+        deleteManyFolders = items.Where(i => i.IsFolder).Select(i => i.Id).ToList();
+        popupToOpen       = DeleteManyPopupId;
+    }
+
+    private void DrawDeleteManyPopup()
+    {
+        using var popup = ImRaii.PopupModal("Delete Items" + DeleteManyPopupId, ImGuiWindowFlags.AlwaysAutoResize);
+        if (!popup.Success)
+            return;
+
+        var designs = deleteManyDesigns.Select(glamourer.Design).OfType<DesignInfo>().ToList();
+        var toDrop  = deleteManyFolders.Select(folders.Get).OfType<FolderEntry>().ToList();
+        if (designs.Count + toDrop.Count == 0)
+        {
+            ImGui.CloseCurrentPopup();
+            return;
+        }
+
+        ImGui.Text($"Delete {Plural(designs.Count + toDrop.Count, "item")}?");
+        if (designs.Count > 0)
+            ImGui.TextColored(ImGuiColors.DalamudRed, $"{Plural(designs.Count, "design")} will be deleted from Glamourer. This can't be undone.");
+        if (toDrop.Count > 0)
+            ImGui.TextDisabled($"{Plural(toDrop.Count, "folder")} will be removed; what's inside moves up a level.");
+
+        // The list, scrolling when it's long.
+        var lineHeight = ImGui.GetTextLineHeightWithSpacing();
+        using (ImRaii.Child("##deleteManyList", new Vector2(420 * ImGuiHelpers.GlobalScale,
+                   Math.Min(designs.Count + toDrop.Count, 10) * lineHeight + ImGui.GetStyle().WindowPadding.Y * 2), true))
+        {
+            foreach (var folder in toDrop)
+                ImGui.BulletText($"Folder: {folder.Name}");
+            foreach (var design in designs)
+                ImGui.BulletText(design.Name);
+        }
+
+        ImGui.Spacing();
+        // Cancel first and focused, so Enter doesn't delete by accident.
+        if (ImGui.IsWindowAppearing())
+            ImGui.SetKeyboardFocusHere();
+        if (ImGui.Button("Cancel") || ImGui.IsKeyPressed(ImGuiKey.Escape))
+            ImGui.CloseCurrentPopup();
+
+        ImGui.SameLine();
+        using (ImRaii.PushColor(ImGuiCol.Button, ImGuiColors.DalamudRed with { W = 0.6f }))
+        {
+            if (ImGui.Button("Delete"))
+            {
+                var deleted = designs.Count(d => DeleteDesign(d, quiet: true));
+                foreach (var folder in toDrop)
+                {
+                    folders.Delete(folder.Id);
+                    selFolders.Remove(folder.Id);
+                }
+
+                if (deleted > 0 || toDrop.Count > 0)
+                    Notify.Success($"Deleted {Plural(deleted, "design")} and {Plural(toDrop.Count, "folder")}.");
+                ImGui.CloseCurrentPopup();
+            }
+        }
     }
 
     /// <summary> The two kinds of automatic thumbnail, as menu items (used in a submenu and in a popup). </summary>
@@ -1999,7 +2616,7 @@ public sealed class MainWindow : Window, IDisposable
 
         if (importFirstUse)
         {
-            ImGui.TextColored(ImGuiColors.DalamudViolet, "Welcome to Clothier! You have folders in Glamourer. Copy them into Clothier now?");
+            ImGui.TextColored(Theme.Accent, "Welcome to Clothier! You have folders in Glamourer. Copy them into Clothier now?");
             ImGui.Spacing();
         }
 

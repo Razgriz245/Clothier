@@ -5,7 +5,10 @@ using Dalamud.Interface.Textures.TextureWraps;
 
 namespace Clothier.Thumbnails;
 
-/// <summary> Thumbnail PNGs for designs, stored in Clothier's own config directory. </summary>
+/// <summary>
+///   Thumbnails for designs, stored in Clothier's own config directory: a 512px picture (the name in the config) for
+///   the preview and a 256px "-s" copy for the grid. Older thumbnails are a single 256px PNG with no copy.
+/// </summary>
 public sealed class ThumbnailStore
 {
     private readonly Configuration config;
@@ -24,8 +27,12 @@ public sealed class ThumbnailStore
         => config.Thumbnails.ContainsKey(designId);
 
     /// <summary> A new, unique file name for a design's thumbnail. A new name per capture avoids Dalamud's per-path texture cache. </summary>
-    public static string NewFileName(Guid designId)
-        => $"{designId:N}-{DateTime.UtcNow:yyyyMMddHHmmssfff}.png";
+    public static string NewFileName(Guid designId, string extension)
+        => $"{designId:N}-{DateTime.UtcNow:yyyyMMddHHmmssfff}{extension}";
+
+    /// <summary> The grid copy's file name for a thumbnail file. </summary>
+    public static string SmallNameOf(string fileName)
+        => $"{Path.GetFileNameWithoutExtension(fileName)}-s{Path.GetExtension(fileName)}";
 
     public string PathOf(string fileName)
         => Path.Combine(Directory, fileName);
@@ -46,10 +53,12 @@ public sealed class ThumbnailStore
         if (!config.Thumbnails.TryGetValue(sourceId, out var source))
             return false;
 
-        var fileName = NewFileName(targetId);
+        var fileName = NewFileName(targetId, Path.GetExtension(source));
         try
         {
             File.Copy(PathOf(source), PathOf(fileName));
+            if (File.Exists(PathOf(SmallNameOf(source))))
+                File.Copy(PathOf(SmallNameOf(source)), PathOf(SmallNameOf(fileName)));
         }
         catch (Exception ex)
         {
@@ -70,17 +79,33 @@ public sealed class ThumbnailStore
         TryDelete(old);
     }
 
-    /// <summary> The thumbnail texture, or null if there is none or it hasn't loaded yet. </summary>
+    /// <summary> The full-size thumbnail texture (for the preview), or null if there is none or it hasn't loaded yet. </summary>
     public IDalamudTextureWrap? Texture(Guid designId)
         => config.Thumbnails.TryGetValue(designId, out var file)
             ? Plugin.TextureProvider.GetFromFile(PathOf(file)).GetWrapOrDefault()
             : null;
 
+    /// <summary> The grid-size copy of the thumbnail, or the full picture for older thumbnails that have none. </summary>
+    public IDalamudTextureWrap? GridTexture(Guid designId)
+    {
+        if (!config.Thumbnails.TryGetValue(designId, out var file))
+            return null;
+
+        // Remember which files have a copy, so the disk isn't checked every frame.
+        if (!hasSmall.TryGetValue(file, out var small))
+            hasSmall[file] = small = File.Exists(PathOf(SmallNameOf(file)));
+        return Plugin.TextureProvider.GetFromFile(PathOf(small ? SmallNameOf(file) : file)).GetWrapOrDefault();
+    }
+
+    private readonly System.Collections.Generic.Dictionary<string, bool> hasSmall = [];
+
     private void TryDelete(string fileName)
     {
+        hasSmall.Remove(fileName);
         try
         {
             File.Delete(PathOf(fileName));
+            File.Delete(PathOf(SmallNameOf(fileName)));
         }
         catch (Exception ex)
         {

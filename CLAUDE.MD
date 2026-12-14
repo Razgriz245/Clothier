@@ -21,7 +21,7 @@ Far right of the toolbar: a SyncAlt icon button, "Revert the player character to
 reapplied (AutomationService.RequestApply).
 
 Help: a guide with one tab per topic (HelpWindow, 6 tabs) opens by itself the first time the main window opens
-(Configuration.HelpSeen), and again from the toolbar's "Help" button or "/clothier help". Keep its text in step
+(Configuration.HelpSeen), and again from the toolbar's question-mark icon or "/clothier help". Keep its text in step
 with new features.
 
 ## Right-click actions on a design
@@ -40,7 +40,9 @@ with new features.
    back from the game frame) and adjusts the game's Character Lighting setting to reach a target brightness
    (optional; left alone when already right, e.g. daylight; restored afterwards, even after a crash), then
    captures the game frame (before ImGui is drawn; one automatic retry), saves a
-   256px PNG in the plugin config directory, then restores the camera, lighting, the player and the UI. It refuses (with a
+   512px JPEG (quality 0.9; PNG if no JPEG encoder) for the preview plus a 256px "-s" copy for grid tiles and folder
+   pictures (ThumbnailStore.GridTexture; no mipmaps, so a 512 would shimmer on small tiles) in the plugin config
+   directory; older thumbnails are a single 256px PNG and still work. Then it restores the camera, lighting, the player and the UI. It refuses (with a
    message) when mounted, in combat, in a cutscene, in GPose or zoning. Portrait fill and space above the head
    are settings. Loading counts as done only after >= 1 s (+ "Extra wait before the shot" setting) and once the
    player has stayed drawn with no pending model loads (CharacterBase.HasModelInSlotLoaded /
@@ -58,7 +60,7 @@ with new features.
 5. Delete design: deletes the design IN GLAMOURER through the DeleteDesign IPC (explicitly agreed by the user),
    only after a confirmation popup; refused while a thumbnail capture runs.
    Afterwards Clothier drops its folder mapping, thumbnail and automation entries for it.
-6. Cut / Copy (also toolbar icon buttons and Ctrl+X/C/V; Paste on empty space, folder tiles and the toolbar):
+6. Cut / Copy (also toolbar icon buttons; Paste on empty space, folder tiles and the toolbar):
    the grid selection on an in-memory clipboard. Cut + Paste only moves designs and folders between Clothier
    folders (folders: CanMoveFolder, invalid ones skipped with a toast; tiles are
    faded while cut). Folders are never copied (user decision); Copy takes only the selected designs.
@@ -66,10 +68,35 @@ with new features.
    New design), files it in the target folder and copies its thumbnail; if the name is taken in that folder
    it becomes "Name - Copy", "Name - Copy (2)" ... like Explorer.
 7. Multi-select in the grid: Ctrl-click toggles, Shift-click selects a range from the anchor (Ctrl+Shift adds),
-   Ctrl+A selects all, a click on empty space clears; the selection is pruned to what the grid shows. Dragging a
+   a click on empty space clears; the selection is pruned to what the grid shows. Dragging a
    selected tile drags the whole selection (DragState holds lists; DesignPayload when only designs, so the
    Automation drop zone accepts designs only). Right-click on an unselected tile makes it the selection; the
    per-design actions (Apply, Edit, Thumbnail, Delete) still act on the right-clicked design.
+
+## Browser UI (main window)
+- Toolbar row 1: icon buttons with tooltips (Refresh, New Folder, Automation, Folder Thumbnails, Settings, Help,
+  Preview), Cut/Copy/Paste, Undo, the search box with a scope toggle (globe: this folder / every folder,
+  Configuration.SearchEverywhere; "everywhere" results show their folder path and have "Show in folder"),
+  Revert at the far right. Row 2: sort combo (GridSort) and filters (FilterNoThumbnail, FilterAutomation),
+  the "Wearing: X [Revert] [x]" chip after Apply to Yourself, and the batch progress.
+- Tree nodes show the number of designs directly inside; a status line under the grid counts what is shown.
+- NO keyboard shortcuts: they clash with game keybinds and movement (user decision). The only input besides the
+  mouse is Ctrl + mouse wheel over the grid, which changes Tile size (saved after 1 s; the grid doesn't scroll
+  while Ctrl is held). Undo (toolbar icon) reverts the last move (drag, cut-paste, remove from folder); one level,
+  in memory; copies, deletes and imports are not undoable.
+- Multi-selection right-click: Make Thumbnails for selected (ThumbnailBatch with an explicit list), Remove from
+  folders, Delete N items.
+- Tile badge (top right): robot = used in automation (tooltip names the sets). No Penumbra badge and no hover
+  picture (the preview pane shows both). During a batch the tile being shot pulses with a camera icon and
+  finished ones get a check (ThumbnailBatch.CurrentId / Finished).
+- Look: colours come from the user's Dalamud theme via Windows/Theme.cs. One accent (the theme's CheckMark
+  colour) for anything "active": selection, toggles, progress, the winning priority, the Wearing text. Don't
+  hard-code colours, except warning yellow, delete red and the Explorer-yellow folders. Design tiles are square
+  cards (light shadow, the picture or a plain fill, no placeholder icon; the Glamourer colour as a left stripe, a
+  dark name strip at the bottom, an accent outline when selected). Folder tiles are NOT cards: just the yellow
+  folder (with up to 4 thumbnails, no icon when empty) and its name under it, a soft fill when hovered/selected
+  (user decision). Tree rows have icons and dimmed counts. The preview
+  groups its buttons under Theme.SectionTitle headings (the bindings have no ImGui.SeparatorText).
 
 ## Tech
 - C#, Dalamud.NET.Sdk, ImGui via Dalamud's Windowing API

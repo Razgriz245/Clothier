@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Clothier.Glamourer;
 using Lumina.Excel.Sheets;
 using Newtonsoft.Json.Linq;
@@ -61,11 +62,15 @@ public sealed class PenumbraService : IDisposable
     private readonly EventSubscriber<string>         modAdded;
     private readonly EventSubscriber<string>         modDeleted;
 
-    // One cached lookup: the selected design's. Events only flag it stale; they may fire off the UI thread.
-    private Guid?      cachedDesign;
-    private ModLookup? cached;
-    private DateTime   cachedAt;
-    private volatile bool stale = true;
+    // Cached lookups per design. Penumbra events only bump the generation (they may fire off the UI thread);
+    // entries from an older generation are recomputed on the next lookup.
+    private readonly Dictionary<Guid, (ModLookup Lookup, int Generation, DateTime At)> cache = [];
+    private volatile int generation;
+
+    // The availability check, cached for a few seconds: without Penumbra each check throws.
+    private bool     available;
+    private DateTime availableCheckedAt = DateTime.MinValue;
+    private static readonly TimeSpan AvailabilityAge = TimeSpan.FromSeconds(5);
 
     /// <summary> Recheck now and then even without events, e.g. when Penumbra is installed later. </summary>
     private static readonly TimeSpan MaxAge = TimeSpan.FromSeconds(30);
@@ -98,28 +103,34 @@ public sealed class PenumbraService : IDisposable
     }
 
     public void MarkStale()
-        => stale = true;
+    {
+        Interlocked.Increment(ref generation);
+        availableCheckedAt = DateTime.MinValue;
+    }
+
+    private bool IsFresh((ModLookup Lookup, int Generation, DateTime At) entry)
+        => entry.Generation == generation && DateTime.UtcNow - entry.At < MaxAge;
 
     /// <summary> The enabled mods in the player's collection that change the design's gear. Cached; call every frame. </summary>
     public ModLookup ModsFor(DesignInfo design)
     {
-        if (!stale && cachedDesign == design.Id && cached is not null && DateTime.UtcNow - cachedAt < MaxAge)
-            return cached;
+        if (cache.TryGetValue(design.Id, out var entry) && IsFresh(entry))
+            return entry.Lookup;
 
-        stale        = false;
-        cachedDesign = design.Id;
-        cachedAt     = DateTime.UtcNow;
+        var gen = generation;
+        ModLookup lookup;
         try
         {
-            cached = Compute(design);
+            lookup = Compute(design);
         }
         catch (Exception ex)
         {
             Plugin.Log.Error(ex, $"Could not look up the Penumbra mods for {design.Name}.");
-            cached = ModLookup.Empty("Could not read Penumbra's mods. See /xllog for details.");
+            lookup = ModLookup.Empty("Could not read Penumbra's mods. See /xllog for details.");
         }
 
-        return cached;
+        cache[design.Id] = (lookup, gen, DateTime.UtcNow);
+        return lookup;
     }
 
     /// <summary> Open Penumbra's Mods tab with the mod selected. </summary>
@@ -201,17 +212,23 @@ public sealed class PenumbraService : IDisposable
 
     private bool IsAvailable()
     {
+        if (DateTime.UtcNow - availableCheckedAt < AvailabilityAge)
+            return available;
+
+        availableCheckedAt = DateTime.UtcNow;
         try
         {
-            return apiVersion.Invoke().Breaking == RequiredBreaking;
+            available = apiVersion.Invoke().Breaking == RequiredBreaking;
         }
         catch (Exception ex)
         {
             // IpcNotReadyError is the normal case when Penumbra isn't installed or loaded.
             if (ex is not Dalamud.Plugin.Ipc.Exceptions.IpcNotReadyError)
                 Plugin.Log.Error(ex, "Could not query Penumbra's API version.");
-            return false;
+            available = false;
         }
+
+        return available;
     }
 
     /// <summary> The collection that applies to the player, or Penumbra's "current" collection when logged out. </summary>

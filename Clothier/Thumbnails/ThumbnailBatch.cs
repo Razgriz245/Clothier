@@ -30,6 +30,16 @@ public sealed class ThumbnailBatch : IDisposable
     public int     Failed    { get; private set; }
     public string? Current   { get; private set; }   // name of the design being captured
 
+    /// <summary> The design being captured right now, if any. </summary>
+    public Guid? CurrentId
+        => waitingFor;
+
+    /// <summary> Designs whose thumbnail was saved in this run (cleared when the next run starts). </summary>
+    public IReadOnlySet<Guid> Finished
+        => finished;
+
+    private readonly HashSet<Guid> finished = [];
+
     /// <summary> Designs handled so far, saved or failed. </summary>
     public int Processed
         => Done + Failed;
@@ -55,6 +65,7 @@ public sealed class ThumbnailBatch : IDisposable
         Total      = designs.Count;
         Done       = 0;
         Failed     = 0;
+        finished.Clear();
         Current    = null;
         waitingFor = null;
         nextStart  = DateTime.UtcNow;
@@ -130,7 +141,10 @@ public sealed class ThumbnailBatch : IDisposable
         waitingFor = null;
         nextStart  = DateTime.UtcNow + Pause;
         if (error is null)
+        {
             ++Done;
+            finished.Add(designId);
+        }
         else
             ++Failed;
 

@@ -5,6 +5,15 @@ using Dalamud.Configuration;
 
 namespace Clothier;
 
+/// <summary> Orders for the designs in the browser grid. </summary>
+public enum GridSort
+{
+    NameAscending,
+    NameDescending,
+    Color,
+    ThumbnailFirst,
+}
+
 /// <summary> A Clothier folder. Folders form a tree through <see cref="ParentId"/>; null means a root folder. </summary>
 [Serializable]
 public class FolderEntry
@@ -67,6 +76,18 @@ public class Configuration : IPluginConfiguration
 
     /// <summary> The first-use offer to import Glamourer's folders has been made (or wasn't needed). </summary>
     public bool ImportOffered { get; set; }
+
+    /// <summary> How designs are ordered in the grid (folders always come first, by name). </summary>
+    public GridSort GridSort { get; set; } = GridSort.NameAscending;
+
+    /// <summary> Grid filter: only designs without a thumbnail. </summary>
+    public bool FilterNoThumbnail { get; set; }
+
+    /// <summary> Grid filter: only designs used in a Clothier automation set. </summary>
+    public bool FilterAutomation { get; set; }
+
+    /// <summary> The search box searches every folder instead of the open one. </summary>
+    public bool SearchEverywhere { get; set; }
 
     /// <summary> Master switch for Clothier's automation. </summary>
     public bool AutomationEnabled { get; set; } = true;

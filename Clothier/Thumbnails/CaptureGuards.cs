@@ -28,8 +28,8 @@ public readonly record struct Portrait(ScreenRect Rect, bool OnScreen);
 /// <summary> The checks that decide whether a thumbnail can be taken, and the game reads they need. </summary>
 public static unsafe class CaptureGuards
 {
-    /// <summary> Below this many pixels on screen, a 256px thumbnail gets blurry. </summary>
-    private const float SharpSide = ThumbnailCapture.Size;
+    /// <summary> Below this many pixels on screen, the grid's 256px copy gets blurry (the 512px preview is upscaled, as before). </summary>
+    private const float SharpSide = ThumbnailCapture.SmallSize;
 
     // Skeleton-based measurements. The head bone sits at the base of the skull; the top of the head is this many
     // neck-to-head bone lengths above it. The portrait's lower edge sits a little below the waist bone.
