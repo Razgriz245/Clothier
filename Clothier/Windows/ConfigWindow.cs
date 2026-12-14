@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Linq;
 using System.Numerics;
+using Clothier.Glamourer;
 using Clothier.Thumbnails;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility.Raii;
@@ -10,13 +11,17 @@ namespace Clothier.Windows;
 
 public sealed class ConfigWindow : Window, IDisposable
 {
-    private readonly Configuration configuration;
+    private readonly Configuration    configuration;
+    private readonly GlamourerService glamourer;
+    private readonly Action           openImport;
 
-    public ConfigWindow(Configuration configuration)
+    public ConfigWindow(Configuration configuration, GlamourerService glamourer, Action openImport)
         : base("Clothier Settings###ClothierSettings", ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse)
     {
         this.configuration = configuration;
-        SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(300, 0), MaximumSize = new Vector2(600, 400) };
+        this.glamourer     = glamourer;
+        this.openImport    = openImport;
+        SizeConstraints = new WindowSizeConstraints { MinimumSize = new Vector2(300, 0), MaximumSize = new Vector2(600, 700) };
     }
 
     public void Dispose() { }
@@ -96,6 +101,26 @@ public sealed class ConfigWindow : Window, IDisposable
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("The highest Character Lighting the adjustment may use.");
         }
+
+        DrawGlamourerSection();
+    }
+
+    /// <summary> One-time tools that work with Glamourer's data. </summary>
+    private void DrawGlamourerSection()
+    {
+        ImGui.Spacing();
+        ImGui.TextDisabled("Glamourer");
+
+        using (ImRaii.Disabled(!glamourer.IsAvailable || !glamourer.HasFolderPaths))
+        {
+            if (ImGui.Button("Import Folders"))
+                openImport();
+        }
+
+        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+            ImGui.SetTooltip(!glamourer.IsAvailable    ? glamourer.UnavailableReason ?? "Glamourer is not available."
+                : !glamourer.HasFolderPaths ? "This Glamourer version doesn't report its design folders."
+                : "Copy the folders you made in Glamourer into Clothier, and file the designs into them.");
     }
 
     private static readonly (ThumbnailTime Value, string Label)[] TimeOptions =

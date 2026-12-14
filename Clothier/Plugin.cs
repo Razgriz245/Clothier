@@ -72,7 +72,8 @@ public sealed class Plugin : IDalamudPlugin
         thumbnailBatch    = new ThumbnailBatch(thumbnailCapture, glamourer);
         // Automation must not reapply while a thumbnail capture owns the player's appearance.
         automationService = new AutomationService(automation, glamourer, () => thumbnailCapture.IsBusy);
-        configWindow      = new ConfigWindow(Configuration);
+        // The import dialog lives in the main window; mainWindow is assigned below, before any click can happen.
+        configWindow      = new ConfigWindow(Configuration, glamourer, () => mainWindow?.OpenImport());
         helpWindow        = new HelpWindow(Configuration);
         automationWindow  = new AutomationWindow(automation, automationService, glamourer, catalog);
         mainWindow = new MainWindow(Configuration, folders, glamourer, automation, automationService, catalog,

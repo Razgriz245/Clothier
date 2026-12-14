@@ -65,6 +65,9 @@ public class Configuration : IPluginConfiguration
     /// <summary> The Help guide has been shown once (it opens by itself on first use). </summary>
     public bool HelpSeen { get; set; }
 
+    /// <summary> The first-use offer to import Glamourer's folders has been made (or wasn't needed). </summary>
+    public bool ImportOffered { get; set; }
+
     /// <summary> Master switch for Clothier's automation. </summary>
     public bool AutomationEnabled { get; set; } = true;
 

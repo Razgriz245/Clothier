@@ -26,7 +26,7 @@ public sealed class HelpWindow : Window
             "Drag designs and folders onto a folder to move them. Dragging a selected item moves the whole selection.",
             "New Folder creates a folder here. Right-click empty space for New folder or New design (saved in Glamourer).",
             "Right-click a folder to open, cut, rename or delete it. Deleting a folder never deletes its designs; they move up a level.",
-            "Import Folders copies the folder layout you made in Glamourer into Clothier.",
+            "Import Folders (in Settings) copies the folder layout you made in Glamourer into Clothier. Clothier also offers it the first time you use it.",
         ]),
         new("Designs",
         [
@@ -54,7 +54,7 @@ public sealed class HelpWindow : Window
         new("Preview & Settings",
         [
             "The preview on the right shows the selected design large, with its main actions. Hide/Show Preview toggles it; drag its edge to resize it.",
-            "Settings has the tile size and the thumbnail options: framing, time of day, weather and lighting.",
+            "Settings has the tile size, the thumbnail options (framing, time of day, weather and lighting) and Import Folders.",
             "Click Help in the toolbar (or type /clothier help) to see this guide again.",
         ]),
     ];

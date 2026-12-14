@@ -49,6 +49,7 @@ public sealed class MainWindow : Window, IDisposable
 
     // "Import from Glamourer" popup state.
     private bool          importMoveSorted;
+    private bool          importFirstUse;    // opened by the first-use offer: welcome text and "Not now"
     private ImportPreview importPreview;
 
     // Popup state.
@@ -162,6 +163,7 @@ public sealed class MainWindow : Window, IDisposable
             DrawPreviewPane(previewWidth);
         }
 
+        OfferImportOnce();
         if (popupToOpen is not null)
         {
             ImGui.OpenPopup(popupToOpen);
@@ -189,18 +191,6 @@ public sealed class MainWindow : Window, IDisposable
         ImGui.SameLine();
         if (ImGui.Button("Automation"))
             openAutomation();
-
-        ImGui.SameLine();
-        using (ImRaii.Disabled(!glamourer.IsAvailable || !glamourer.HasFolderPaths))
-        {
-            if (ImGui.Button("Import Folders"))
-                BeginImport();
-        }
-
-        if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip(glamourer.IsAvailable && !glamourer.HasFolderPaths
-                ? "This Glamourer version doesn't report its design folders."
-                : "Copy the folders you made in Glamourer into Clothier, and file the designs into them.");
 
         ImGui.SameLine();
         var loggedIn = Plugin.ClientState.IsLoggedIn;
@@ -1842,8 +1832,36 @@ public sealed class MainWindow : Window, IDisposable
     /// <summary> What an import would do. </summary>
     private readonly record struct ImportPreview(int NewFolders, int ExistingFolders, int DesignsToPlace, int DesignsInFolders);
 
+    /// <summary> Settings > Import Folders: show the browser with the import dialog. </summary>
+    public void OpenImport()
+    {
+        IsOpen = true;
+        BringToFront();
+        BeginImport();
+    }
+
+    /// <summary>
+    ///   On first use, offer the import once: after the Help guide has been closed (a modal would block it), once
+    ///   Glamourer's designs have loaded, and only if some of them are in Glamourer folders.
+    /// </summary>
+    private void OfferImportOnce()
+    {
+        if (config.ImportOffered || !config.HelpSeen || popupToOpen is not null
+         || !glamourer.IsAvailable || !glamourer.HasFolderPaths || glamourer.Designs.Count == 0)
+            return;
+
+        config.ImportOffered = true;
+        config.Save();
+        if (glamourer.Designs.Any(d => d.GlamourerFolders.Length > 0))
+        {
+            BeginImport();
+            importFirstUse = true;
+        }
+    }
+
     private void BeginImport()
     {
+        importFirstUse   = false;
         importMoveSorted = false;
         importPreview    = PreviewImport();
         popupToOpen      = ImportPopupId;
@@ -1888,6 +1906,12 @@ public sealed class MainWindow : Window, IDisposable
         if (!popup.Success)
             return;
 
+        if (importFirstUse)
+        {
+            ImGui.TextColored(ImGuiColors.DalamudViolet, "Welcome to Clothier! You have folders in Glamourer. Copy them into Clothier now?");
+            ImGui.Spacing();
+        }
+
         ImGui.Text("Copy the folders you made in Glamourer into Clothier and file the designs into them.");
         ImGui.TextDisabled($"{Plural(importPreview.DesignsInFolders, "design")} are in folders in Glamourer.");
         ImGui.Spacing();
@@ -1901,6 +1925,8 @@ public sealed class MainWindow : Window, IDisposable
         ImGui.BulletText($"{Plural(importPreview.DesignsToPlace, "design")} will be placed.");
         ImGui.TextDisabled("Designs at Glamourer's top level stay where they are. Empty Glamourer folders aren't copied,\n"
           + "because Glamourer only reports folders through the designs inside them. Nothing changes in Glamourer.");
+        if (importFirstUse)
+            ImGui.TextDisabled("You can do this any time from Settings > Import Folders.");
         ImGui.Spacing();
 
         using (ImRaii.Disabled(importPreview.NewFolders == 0 && importPreview.DesignsToPlace == 0))
@@ -1913,7 +1939,7 @@ public sealed class MainWindow : Window, IDisposable
         }
 
         ImGui.SameLine();
-        if (ImGui.Button("Cancel") || ImGui.IsKeyPressed(ImGuiKey.Escape))
+        if (ImGui.Button(importFirstUse ? "Not now" : "Cancel") || ImGui.IsKeyPressed(ImGuiKey.Escape))
             ImGui.CloseCurrentPopup();
     }
 
