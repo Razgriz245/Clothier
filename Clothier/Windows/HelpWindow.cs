@@ -1,0 +1,161 @@
+using System;
+using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Utility.Raii;
+using Dalamud.Interface.Windowing;
+
+namespace Clothier.Windows;
+
+/// <summary> A short paged guide to Clothier's features. Shown once on first use; the Help button brings it back. </summary>
+public sealed class HelpWindow : Window
+{
+    private readonly record struct Page(string Title, string[] Points);
+
+    private static readonly Page[] Pages =
+    [
+        new("Welcome",
+        [
+            "Clothier shows all your Glamourer designs as picture tiles, so you can find outfits at a glance.",
+            "You sort them into Clothier's own folders. Glamourer's own folders and designs are never rearranged.",
+            "The window has a toolbar at the top, your folders on the left, the designs in the middle, and a large preview on the right.",
+        ]),
+        new("Folders",
+        [
+            "Double-click a folder to open it. Use Up or click a folder in the path at the top to go back.",
+            "Drag designs and folders onto a folder to move them.",
+            "New Folder creates a folder here. Right-click empty space for New folder or New design (saved in Glamourer).",
+            "Right-click a folder to open, rename or delete it. Deleting a folder never deletes its designs; they move up a level.",
+            "Import Folders copies the folder layout you made in Glamourer into Clothier.",
+        ]),
+        new("Designs",
+        [
+            "Right-click a design for Apply to Yourself, Apply to current Automation and Edit in Glamourer. Double-clicking a design also opens it in Glamourer.",
+            "Cut, Copy and Paste with the icons on the second toolbar row, from the right-click menu, or with Ctrl+X, Ctrl+C and Ctrl+V.",
+            "Cut moves a design to another folder. Copy makes a new design in Glamourer, with its thumbnail.",
+            "Delete design removes the design from Glamourer itself. Clothier always asks first.",
+        ]),
+        new("Thumbnails",
+        [
+            "Make Thumbnail takes a picture of your character wearing the design: Regular, or Without equipment to show just the look.",
+            "Clothier turns the camera, hides the HUD and sets the time of day, weather and lighting for the shot. Afterwards your look, camera and game are put back.",
+            "Frame Thumbnail lets you place the shot yourself.",
+            "Folder Thumbnails makes a thumbnail for every design in the current folder, one after another. You can stop it at any time.",
+            "Thumbnails can't be taken in combat, on a mount, in cutscenes or while zoning.",
+        ]),
+        new("Automation",
+        [
+            "Clothier has its own automation sets. They apply designs to your character after logging in, changing jobs or changing zones.",
+            "Open them with the Automation button, or use Apply to current Automation on a design.",
+            "The circular-arrows button at the far right of the toolbar reverts your character to their automation state.",
+        ]),
+        new("Preview & Settings",
+        [
+            "The preview on the right shows the selected design large, with its main actions. Hide/Show Preview toggles it; drag its edge to resize it.",
+            "Settings has the tile size and the thumbnail options: framing, time of day, weather and lighting.",
+            "Click Help in the toolbar (or type /clothier help) to see this guide again.",
+        ]),
+    ];
+
+    private readonly Configuration config;
+    private int  page;
+    private int? selectTab;   // a tab to switch to on the next frame (opening, Back, Next)
+
+    public HelpWindow(Configuration config)
+        : base("Clothier Help###ClothierHelp", ImGuiWindowFlags.NoCollapse)
+    {
+        this.config = config;
+        Size          = new Vector2(600, 400);
+        SizeCondition = ImGuiCond.FirstUseEver;
+        SizeConstraints = new WindowSizeConstraints
+        {
+            MinimumSize = new Vector2(420, 300),
+            MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
+        };
+    }
+
+    public override void OnOpen()
+    {
+        page      = 0;
+        selectTab = 0;
+    }
+
+    public override void OnClose()
+    {
+        if (config.HelpSeen)
+            return;
+
+        config.HelpSeen = true;
+        config.Save();
+    }
+
+    public override void Draw()
+    {
+        var footer = ImGui.GetFrameHeightWithSpacing() + ImGui.GetStyle().ItemSpacing.Y;
+        using (var body = ImRaii.Child("##helpBody", new Vector2(0, -footer), false))
+        {
+            if (body.Success)
+                DrawTabs();
+        }
+
+        ImGui.Separator();
+        DrawNavigation();
+    }
+
+    /// <summary> One tab per topic, named after it. </summary>
+    private void DrawTabs()
+    {
+        using var bar = ImRaii.TabBar("##helpTabs", ImGuiTabBarFlags.FittingPolicyScroll);
+        if (!bar.Success)
+            return;
+
+        for (var i = 0; i < Pages.Length; ++i)
+        {
+            var flags = selectTab == i ? ImGuiTabItemFlags.SetSelected : ImGuiTabItemFlags.None;
+            using var tab = ImRaii.TabItem($"{Pages[i].Title}###helpTab{i}", flags);
+            if (!tab.Success)
+                continue;
+
+            page = i;
+            ImGui.Spacing();
+            DrawPoints(Pages[i]);
+        }
+
+        selectTab = null;
+    }
+
+    private static void DrawPoints(Page current)
+    {
+        foreach (var point in current.Points)
+        {
+            ImGui.Bullet();
+            ImGui.SameLine();
+            ImGui.TextWrapped(point);
+            ImGui.Spacing();
+        }
+    }
+
+    private void DrawNavigation()
+    {
+        using (ImRaii.Disabled(page == 0))
+        {
+            if (ImGui.Button("Back"))
+                selectTab = page - 1;
+        }
+
+        ImGui.SameLine();
+        ImGui.AlignTextToFramePadding();
+        ImGui.TextDisabled($"{page + 1} of {Pages.Length}");
+
+        var last  = page == Pages.Length - 1;
+        var label = last ? "Done" : "Next";
+        ImGui.SameLine(Math.Max(ImGui.GetCursorPosX(),
+            ImGui.GetWindowContentRegionMax().X - ImGui.CalcTextSize(label).X - ImGui.GetStyle().FramePadding.X * 2));
+        if (ImGui.Button(label))
+        {
+            if (last)
+                IsOpen = false;
+            else
+                selectTab = page + 1;
+        }
+    }
+}

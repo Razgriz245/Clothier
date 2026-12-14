@@ -1,0 +1,10 @@
+<Solution>
+  <Project Path="Clothier/Clothier.csproj">
+    <Platform Project="x64" />
+  </Project>
+  <Folder Name="/Dependencies/">
+    <Project Path="Glamourer.Api/Glamourer.Api.csproj" />
+    <Project Path="Luna/Luna/Luna.csproj" />
+    <Project Path="Luna/Luna.Generators/Luna.Generators.csproj" />
+  </Folder>
+</Solution>

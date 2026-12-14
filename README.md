@@ -1,78 +1,78 @@
-> ⚠️ **Don't click Fork!**
-> 
-> This is a GitHub Template repo. If you want to use this for a plugin, [use this template][new-repo] to make a new repo!
->
-> ![image](https://github.com/goatcorp/SamplePlugin/assets/16760685/d9732094-e1ed-4769-a70b-58ed2b92580c)
+# Clothier
 
-# SamplePlugin
+A Dalamud plugin for FINAL FANTASY XIV that turns your [Glamourer](https://github.com/Ottermandias/Glamourer)
+designs into a picture browser.
 
-[![Use This Template badge](https://img.shields.io/badge/Use%20This%20Template-0?logo=github&labelColor=grey)][new-repo]
+- **Folders:** sort your designs into your own folders, Windows Explorer style. Glamourer's own folders are never
+  changed, and **Import Folders** can copy them.
+- **Thumbnails:** take one-click pictures of your character wearing a design, either regular or without
+  equipment. You can also make them for a whole folder at once. Clothier sets the camera, time of day, weather and
+  lighting for the shot, then puts everything back.
+- **Designs:** apply a design to yourself, open it in Glamourer to edit it, or cut, copy, paste and delete
+  designs.
+- **Automation:** Clothier's own automation sets apply designs on login, job change and zone change. One button
+  reverts you to your automation state.
 
+A short guide opens the first time you use Clothier. Open it again any time with **Help** or `/clothier help`.
 
-Simple example plugin for Dalamud.
+## Requirements
 
-This is not designed to be the simplest possible example, but it is also not designed to cover everything you might want to do. For more detailed questions, come ask in [the Discord](https://discord.gg/holdshift).
+- XIVLauncher with Dalamud
+- **Glamourer**, installed and enabled. Clothier works with your Glamourer designs and does nothing without it.
 
-## Main Points
+## Installing
 
-* Simple functional plugin
-  * Slash command
-  * Main UI
-  * Settings UI
-  * Image loading
-  * Plugin json
-* Simple, slightly-improved plugin configuration handling
-* Project organization
-  * Copies all necessary plugin files to the output directory
-    * Does not copy dependencies that are provided by dalamud
-    * Output directory can be zipped directly and have exactly what is required
-  * Hides data files from visual studio to reduce clutter
-    * Also allows having data files in different paths than VS would usually allow if done in the IDE directly
+Clothier isn't in the official Dalamud plugin list, so you add its repository to Dalamud once:
 
+1. In game, type `/xlsettings` to open the Dalamud Settings.
+2. Open the **Experimental** tab.
+3. Under **Custom Plugin Repositories**, paste this link into the empty box:
 
-The intention is less that any of this is used directly in other projects, and more to show how similar things can be done.
+   ```
+   https://raw.githubusercontent.com/Razgriz245/Clothier/master/repo.json
+   ```
 
-## How To Use
+4. Click the **+** button next to it. Make sure the **Enabled** checkbox for the new line is ticked.
+5. Click **Save and Close** (the floppy-disk icon at the bottom right).
+6. Type `/xlplugins` to open the Plugin Installer, go to **All Plugins**, search for **Clothier** and click
+   **Install**.
+7. Type `/clothier` to open it.
 
-### Getting Started
+Updates arrive through the Plugin Installer like any other plugin.
 
-To begin, [clone this template repository][new-repo] to your own GitHub account. This will automatically bring in everything you need to get a jumpstart on development. You do not need to fork this repository unless you intend to contribute modifications to it.
+> Plugins from custom repositories aren't reviewed by the Dalamud team. Only add repositories you trust.
 
-Be sure to also check out the [Dalamud Developer Docs][dalamud-docs] for helpful information about building your own plugin. The Developer Docs includes helpful information about all sorts of things, including [how to submit][submit] your newly-created plugin to the official repository. Assuming you use this template repository, the provided project build configuration and license are already chosen to make everything a breeze.
+## Commands
 
-[new-repo]: https://github.com/new?template_name=SamplePlugin&template_owner=goatcorp
-[dalamud-docs]: https://dalamud.dev
-[submit]: https://dalamud.dev/plugin-publishing/submission
+| Command | What it does |
+|---|---|
+| `/clothier` | Open or close the design browser |
+| `/clothier automation` | Open or close the automation sets |
+| `/clothier help` | Open the guide |
 
-### Prerequisites
+## Building from source
 
-SamplePlugin assumes all the following prerequisites are met:
+1. Clone with submodules: `git clone --recursive https://github.com/Razgriz245/Clothier.git`
+   - Luna's nested submodules use SSH URLs. Without an SSH key for GitHub, run
+     `git config --global url."https://github.com/".insteadOf "git@github.com:"` first.
+2. You need the .NET 10 SDK, and the game run with Dalamud at least once (the build uses Dalamud from
+   `%AppData%\XIVLauncher\addon\Hooks\dev`).
+3. Run `dotnet build Clothier.slnx` from the repository root. The plugin is
+   `Clothier\bin\x64\Debug\Clothier.dll`.
+4. To try a local build, add that DLL under **Dev Plugin Locations** in `/xlsettings` → **Experimental**.
 
-* XIVLauncher, FINAL FANTASY XIV, and Dalamud have all been installed and the game has been run with Dalamud at least once.
-* XIVLauncher is installed to its default directories and configurations.
-  * If a custom path is required for Dalamud's dev directory, it must be set with the `DALAMUD_HOME` environment variable.
-* A .NET Core 8 SDK has been installed and configured, or is otherwise available. (In most cases, the IDE will take care of this.)
+## Releasing a new version
 
-### Building
+1. Push a tag with the version, for example:
 
-1. Open up `SamplePlugin.sln` in your C# editor of choice (likely [Visual Studio](https://visualstudio.microsoft.com) or [JetBrains Rider](https://www.jetbrains.com/rider/)).
-2. Build the solution. By default, this will build a `Debug` build, but you can switch to `Release` in your IDE.
-3. The resulting plugin can be found at `SamplePlugin/bin/x64/Debug/SamplePlugin.dll` (or `Release` if appropriate.)
+   ```
+   git tag v1.0.1
+   git push origin v1.0.1
+   ```
 
-### Activating in-game
+2. The **Release Clothier** GitHub Action builds the plugin, publishes `latest.zip` as a GitHub release, and updates
+   `repo.json` on `master`. Players then get the update in the Plugin Installer.
 
-1. Launch the game and use `/xlsettings` in chat or `xlsettings` in the Dalamud Console to open up the Dalamud settings.
-    * In here, go to `Experimental`, and add the full path to the `SamplePlugin.dll` to the list of Dev Plugin Locations.
-2. Next, use `/xlplugins` (chat) or `xlplugins` (console) to open up the Plugin Installer.
-    * In here, go to `Dev Tools > Installed Dev Plugins`, and the `SamplePlugin` should be visible. Enable it.
-3. You should now be able to use `/pmycommand` (chat) or `pmycommand` (console)!
+## License
 
-Note that you only need to add it to the Dev Plugin Locations once (Step 1); it is preserved afterwards. You can disable, enable, or load your plugin on startup through the Plugin Installer.
-
-### Reconfiguring for your own uses
-
-Replace all references to `SamplePlugin` in all the files and filenames with your desired name, then start building the plugin of your dreams. You'll figure it out 😁
-
-Dalamud will load the JSON file (by default, `SamplePlugin/SamplePlugin.json`) next to your DLL and use it for metadata, including the description for your plugin in the Plugin Installer. Make sure to update this with information relevant to _your_ plugin!
-
-All participation in this repository is governed by our [Code of Conduct](https://dalamud.dev/code-of-conduct). If you used AI tooling at any point, review the [AI Usage Policy](https://dalamud.dev/plugin-publishing/ai-policy) and disclose your level of AI use. Entirely AI-generated submissions will be rejected, and undisclosed AI use may result in a ban.
+[AGPL-3.0](LICENSE.md). Made by Razgriz.

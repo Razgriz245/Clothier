@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <!-- Release builds get their version from the git tag (see .github/workflows/release.yml). -->
+    <Version>1.0.0.0</Version>
+    <!-- FFXIVClientStructs (character height, load state, camera, UI visibility) uses pointers. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Manifest fields (see https://github.com/goatcorp/DalamudPackager/blob/827d88dc/DalamudPackager/DalamudPackager.cs#L420) -->
+    <Author>Razgriz</Author>
+    <Name>Clothier</Name>
+    <Punchline>Organize your Glamourer designs in folders with picture thumbnails.</Punchline>
+    <Description>Clothier shows your Glamourer designs as picture tiles in your own folders, makes thumbnails of them, applies them, and runs its own automation sets.
+Requires Glamourer. Use /clothier to open the main window, and /clothier help for a short guide.</Description>
+    <RepoUrl>https://github.com/Razgriz245/Clothier</RepoUrl>
+    <Tags>clothier;outfits;glamour;glamourer</Tags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Glamourer.Api\Glamourer.Api.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,4 +1,4 @@
-name: Sample PR Builder for SamplePlugin
+name: PR Builder for Clothier
 
 on:
   pull_request:
@@ -10,11 +10,17 @@ jobs:
     runs-on: windows-2022
 
     env:
-      Solution_Name: SamplePlugin
+      Solution_Name: Clothier
 
     steps:
     - name: Checkout
       uses: actions/checkout@v5
+
+    # Luna's nested submodules (ImSharp, Luna.Targa) use SSH URLs; fetch them over HTTPS instead.
+    - name: Checkout submodules
+      run: |
+        git config --global url."https://github.com/".insteadOf "git@github.com:"
+        git submodule update --init --recursive
 
     - name: Install .NET
       uses: actions/setup-dotnet@v5
@@ -32,8 +38,8 @@ jobs:
     - name: Store artifacts
       uses: actions/upload-artifact@v4
       with:
-        name: SamplePlugin
-        path: .\SamplePlugin\bin\x64\Release\SamplePlugin\*
+        name: Clothier
+        path: .\Clothier\bin\x64\Release\Clothier\*
         if-no-files-found: error
         retention-days: 1
 

@@ -1,0 +1,24 @@
+[
+  {
+    "Author": "Razgriz",
+    "Name": "Clothier",
+    "InternalName": "Clothier",
+    "AssemblyVersion": "1.0.0.0",
+    "TestingAssemblyVersion": "1.0.0.0",
+    "Description": "Clothier shows your Glamourer designs as picture tiles in your own folders, makes thumbnails of them, applies them, and runs its own automation sets.\nRequires Glamourer. Use /clothier to open the main window, and /clothier help for a short guide.",
+    "Punchline": "Organize your Glamourer designs in folders with picture thumbnails.",
+    "ApplicableVersion": "any",
+    "RepoUrl": "https://github.com/Razgriz245/Clothier",
+    "Tags": [ "clothier", "outfits", "glamour", "glamourer" ],
+    "DalamudApiLevel": 15,
+    "LoadPriority": 0,
+    "IsHide": false,
+    "IsTestingExclusive": false,
+    "AcceptsFeedback": false,
+    "LastUpdate": 0,
+    "DownloadCount": 0,
+    "DownloadLinkInstall": "https://github.com/Razgriz245/Clothier/releases/latest/download/latest.zip",
+    "DownloadLinkTesting": "https://github.com/Razgriz245/Clothier/releases/latest/download/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/Razgriz245/Clothier/releases/latest/download/latest.zip"
+  }
+]

@@ -1,0 +1,71 @@
+name: Release Clothier
+
+# Push a tag like v1.0.1 to build Clothier, publish latest.zip as a GitHub release,
+# and update repo.json so Dalamud offers the new version to everyone using the custom repository.
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v5
+      with:
+        fetch-depth: 0
+
+    # Luna's nested submodules (ImSharp, Luna.Targa) use SSH URLs; fetch them over HTTPS instead.
+    - name: Checkout submodules
+      run: |
+        git config --global url."https://github.com/".insteadOf "git@github.com:"
+        git submodule update --init --recursive
+
+    - name: Install .NET
+      uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: 10.0.x
+
+    - name: Download Dalamud
+      run: |
+        Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile latest.zip
+        Expand-Archive -Force latest.zip "$env:AppData\XIVLauncher\addon\Hooks\dev"
+
+    - name: Work out the version
+      id: version
+      run: |
+        $version = "${{ github.ref_name }}".TrimStart('v')
+        # Dalamud compares four-part versions; pad 1.2 or 1.2.3 out to 1.2.0.0 / 1.2.3.0.
+        $parts = @($version.Split('.'))
+        while ($parts.Count -lt 4) { $parts += '0' }
+        "version=$($parts -join '.')" >> $env:GITHUB_OUTPUT
+
+    - name: Build
+      run: dotnet build Clothier.slnx --configuration Release -p:Version=${{ steps.version.outputs.version }}
+
+    - name: Publish the GitHub release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh release create "${{ github.ref_name }}" ".\Clothier\bin\x64\Release\Clothier\latest.zip" `
+          --title "Clothier ${{ steps.version.outputs.version }}" --generate-notes
+
+    - name: Update repo.json on master
+      run: |
+        git fetch origin master
+        git checkout master
+        $repo = Get-Content repo.json -Raw | ConvertFrom-Json
+        $plugin = @($repo)[0]
+        $plugin.AssemblyVersion        = "${{ steps.version.outputs.version }}"
+        $plugin.TestingAssemblyVersion = "${{ steps.version.outputs.version }}"
+        $plugin.LastUpdate             = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        ConvertTo-Json -InputObject @($plugin) -Depth 5 | Set-Content repo.json -Encoding utf8NoBOM
+        git config user.name  "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git add repo.json
+        git commit -m "Update repo.json for ${{ github.ref_name }}"
+        git push origin master
