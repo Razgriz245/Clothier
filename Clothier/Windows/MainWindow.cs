@@ -48,6 +48,8 @@ public sealed class MainWindow : Window, IDisposable
     // "New design" popup state.
     private string newDesignName = string.Empty;
     private bool   newDesignEmpty;
+    private bool   newDesignNoEquipment; // kept for the session, not saved
+    private bool   newDesignNoCustomize;
     private bool   focusNewDesign;
 
     // "Import from Glamourer" popup state.
@@ -2449,6 +2451,21 @@ public sealed class MainWindow : Window, IDisposable
 
         if (ImGui.RadioButton("From my current appearance", !newDesignEmpty))
             newDesignEmpty = false;
+        using (ImRaii.PushIndent())
+        using (ImRaii.Disabled(newDesignEmpty))
+        {
+            ImGui.Checkbox("Disable all equipment", ref newDesignNoEquipment);
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip("Gear, weapons, glasses, dyes and the hat/visor/weapon toggles won't be applied.\n"
+                  + "They are still saved; you can turn them on in Glamourer later.");
+            ImGui.Checkbox("Disable all appearance", ref newDesignNoCustomize);
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip("Race, face, hair, body and other customization (including advanced skin and hair colours)\n"
+                  + "won't be applied. They are still saved; you can turn them on in Glamourer later.");
+            if (!newDesignEmpty && newDesignNoEquipment && newDesignNoCustomize)
+                ImGui.TextDisabled("With both disabled, the design changes nothing (like an empty one).");
+        }
+
         if (ImGui.RadioButton("Empty design (changes nothing until you edit it)", newDesignEmpty))
             newDesignEmpty = true;
 
@@ -2466,7 +2483,7 @@ public sealed class MainWindow : Window, IDisposable
 
         if (create)
         {
-            CreateDesign(newDesignName.Trim(), newDesignEmpty);
+            CreateDesign(newDesignName.Trim(), newDesignEmpty, newDesignNoEquipment, newDesignNoCustomize);
             ImGui.CloseCurrentPopup();
         }
 
@@ -2475,15 +2492,34 @@ public sealed class MainWindow : Window, IDisposable
             ImGui.CloseCurrentPopup();
     }
 
-    /// <summary> Create a design in Glamourer from the player's current state and file it in the current folder. </summary>
-    private void CreateDesign(string name, bool empty)
+    /// <summary>
+    ///   Create a design in Glamourer from the player's current state and file it in the current folder. An empty
+    ///   design has every Apply switch off; otherwise equipment and/or appearance can be disabled the same way.
+    /// </summary>
+    private void CreateDesign(string name, bool empty, bool noEquipment, bool noCustomize)
     {
-        string? data;
         if (empty)
+            noEquipment = noCustomize = false;
+
+        string? data;
+        if (empty || noEquipment || noCustomize)
         {
             var state = glamourer.GetState(GlamourerService.LocalPlayer);
             if (state is not null)
-                ClearApplyFlags(state);
+            {
+                if (empty)
+                {
+                    ClearApplyFlags(state);
+                }
+                else
+                {
+                    if (noEquipment)
+                        DisableEquipment(state);
+                    if (noCustomize)
+                        DisableCustomize(state);
+                }
+            }
+
             data = state?.ToString(Newtonsoft.Json.Formatting.None);
         }
         else
@@ -2507,7 +2543,36 @@ public sealed class MainWindow : Window, IDisposable
         if (selectedFolder is { } folder)
             folders.AssignDesign(id, folder);
         SelectLater([new GridItem(false, id)]);
-        Notify.Success($"Created {name} in Glamourer.");
+        var leftOut = (noEquipment, noCustomize) switch
+        {
+            (true, true)  => " (equipment and appearance disabled)",
+            (true, false) => " (equipment disabled)",
+            (false, true) => " (appearance disabled)",
+            _             => string.Empty,
+        };
+        Notify.Success($"Created {name} in Glamourer{leftOut}.");
+    }
+
+    /// <summary> Turn off the Apply switches for gear, weapons, glasses, the hat/visor/weapon toggles and advanced dyes. </summary>
+    private static void DisableEquipment(Newtonsoft.Json.Linq.JObject state)
+    {
+        if (state["Equipment"] is { } equipment)
+            ClearApplyFlags(equipment);
+        if (state["Bonus"] is { } bonus)
+            ClearApplyFlags(bonus);
+        if (state["Materials"] is Newtonsoft.Json.Linq.JObject materials)
+            foreach (var entry in materials.Properties().Select(p => p.Value).OfType<Newtonsoft.Json.Linq.JObject>())
+                if (entry["Enabled"] is { Type: Newtonsoft.Json.Linq.JTokenType.Boolean })
+                    entry["Enabled"] = false;
+    }
+
+    /// <summary> Turn off the Apply switches for customization and its advanced parameters (skin, hair colours...). </summary>
+    private static void DisableCustomize(Newtonsoft.Json.Linq.JObject state)
+    {
+        if (state["Customize"] is { } customize)
+            ClearApplyFlags(customize);
+        if (state["Parameters"] is { } parameters)
+            ClearApplyFlags(parameters);
     }
 
     /// <summary> Turn off every "Apply..." switch in design JSON, so the design changes nothing. </summary>

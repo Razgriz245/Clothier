@@ -27,7 +27,7 @@ public sealed class HelpWindow : Window
             "Drag designs and folders onto a folder to move them. Dragging a selected item moves the whole selection. The Undo icon undoes the last move.",
             "The search box searches this folder; click the globe next to it to search every folder. Results show where they are, and Show in folder jumps there.",
             "Sort the designs and filter them (no thumbnail yet, used in automation) on the second toolbar row. The line under the grid counts what's shown.",
-            "Right-click empty space for New folder or New design (saved in Glamourer). Right-click a folder to open, cut, rename or delete it; its designs move up a level.",
+            "Right-click empty space for New folder or New design (saved in Glamourer; you can disable all its equipment or all its appearance, so it changes only your looks or only your gear). Right-click a folder to open, cut, rename or delete it; its designs move up a level.",
             "Import Folders (in Settings) copies the folder layout you made in Glamourer into Clothier. Clothier also offers it the first time you use it.",
         ]),
         new("Designs",

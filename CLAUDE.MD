@@ -4,7 +4,7 @@
 Reads all saved Glamourer designs and shows them in a Windows-Explorer-style window where the user organizes
 them into Clothier's own folders. Folders appear as tiles in the grid next to the design thumbnails (double-click
 to open, Up/breadcrumb to go back; right-click to rename or delete with confirmation). Right-clicking empty space
-creates a folder or a new design (saved in Glamourer via AddDesign, filed in the current folder). "Import
+creates a folder or a new design (saved in Glamourer via AddDesign, filed in the current folder; options to disable all equipment (Equipment, Bonus, Materials) or all appearance (Customize, Parameters) by turning off Apply switches in the GetState JSON). "Import
 Folders" (a button in Settings; ConfigWindow calls MainWindow.OpenImport, the dialog lives in the main window;
 offered once on first use, after the Help guide is closed and only if Glamourer has folders: ImportOffered)
 copies Glamourer's own folder tree (from the designs' FullPath in GetDesignListExtended) into
