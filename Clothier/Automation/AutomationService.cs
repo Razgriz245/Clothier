@@ -166,6 +166,9 @@ public sealed class AutomationService : IDisposable
     {
         string? problem = null;
         var     applied = 0;
+        // Clear leftover dyes once: the entries layer on each other, so clearing per entry would drop earlier entries' dyes.
+        if (System.Linq.Enumerable.Any(set.Entries, e => e.AppliesTo(job)))
+            glamourer.PrepareApply(GlamourerService.LocalPlayer);
         foreach (var entry in set.Entries)
         {
             if (!entry.AppliesTo(job))

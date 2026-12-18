@@ -168,7 +168,10 @@ you use the subscriber classes, but it does if you call `GetIpcSubscriber` by ha
 
 `GetDesignJObject`, `GetState` and `UpdateDesign` all use the same format: Glamourer's design file format, as
 stored in `pluginConfigs/Glamourer/designs/<guid>.json`. Clothier now only uses it through `GetState` (for
-"New design" and thumbnail snapshots). The notes below come from its removed design editor and are kept for
+"New design", thumbnail snapshots and clearing leftover advanced dyes). Advanced dyes are the top-level
+`Materials` object; the design-level `ResetAdvancedDyes` (bool) makes Glamourer drop the actor's advanced dyes
+before applying. Clothier sends a reset-only state (all `Apply*` off, empty `Materials`, `ResetAdvancedDyes`
+true) through `ApplyState` before applying a design. The notes below come from its removed design editor and are kept for
 reference:
 
 ```jsonc

@@ -121,6 +121,18 @@ public sealed class ConfigWindow : Window, IDisposable
             ImGui.SetTooltip(!glamourer.IsAvailable    ? glamourer.UnavailableReason ?? "Glamourer is not available."
                 : !glamourer.HasFolderPaths ? "This Glamourer version doesn't report its design folders."
                 : "Copy the folders you made in Glamourer into Clothier, and file the designs into them.");
+
+        var clearDyes = configuration.ClearDyesBeforeApply;
+        if (ImGui.Checkbox("Clear advanced dyes before applying a design", ref clearDyes))
+        {
+            configuration.ClearDyesBeforeApply = clearDyes;
+            configuration.Save();
+        }
+
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip("Glamourer can keep the previous design's advanced dyes when the new design has none for that item.\n"
+              + "Clothier clears them first, then applies the design with its own dyes.\n"
+              + "Used by Apply to Yourself, Clothier automation and thumbnails. Your designs are not changed.");
     }
 
     private static readonly (ThumbnailTime Value, string Label)[] TimeOptions =

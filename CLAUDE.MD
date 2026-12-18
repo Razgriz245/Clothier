@@ -25,7 +25,11 @@ Help: a guide with one tab per topic (HelpWindow, 6 tabs) opens by itself the fi
 with new features.
 
 ## Right-click actions on a design
-1. Apply to Yourself (same as Glamourer's button)
+1. Apply to Yourself (same as Glamourer's button). Before Clothier applies a design (Apply to Yourself, its
+   automation once per run so entries keep layering, thumbnail apply and restore) it clears leftover advanced dyes,
+   a Glamourer quirk: GlamourerService.PrepareApply -> ClearAdvancedDyes applies a reset-only GetState JSON (every
+   Apply off, empty Materials, ResetAdvancedDyes true) via ApplyState, then ApplyDesign as usual. Designs are never
+   edited. Setting ClearDyesBeforeApply (default on). Relies on Glamourer honouring ResetAdvancedDyes in ApplyState.
 2. Apply to current Automation (if the set uses >1 design, ask which one to replace).
    This uses Clothier's OWN automation sets (Clothier/Automation), not Glamourer's: Glamourer has no IPC for
    automation sets, and its automation.json can't be edited safely. Clothier applies the character's enabled
@@ -77,7 +81,7 @@ with new features.
 - Toolbar row 1: icon buttons with tooltips (Refresh, New Folder, Automation, Folder Thumbnails, Settings, Help,
   Preview), Cut/Copy/Paste, Undo, the search box with a scope toggle (globe: this folder / every folder,
   Configuration.SearchEverywhere; "everywhere" results show their folder path and have "Show in folder"),
-  Revert at the far right. Row 2: sort combo (GridSort) and filters (FilterNoThumbnail, FilterAutomation),
+  Revert at the far right. Row 2: sort combo (GridSort; "date created" reads each design's CreationDate via GetDesignJObject, about 40 per frame, only for the shown designs, cached in memory for the session; accepts DateTimeOffset, DateTime, string or Unix-ms values; a failed read is logged once and never triggers a list refresh; the status line says when no dates came back) and filters (FilterNoThumbnail, FilterAutomation),
   the "Wearing: X [Revert] [x]" chip after Apply to Yourself, and the batch progress.
 - Tree nodes show the number of designs directly inside; a status line under the grid counts what is shown.
 - NO keyboard shortcuts: they clash with game keybinds and movement (user decision). The only input besides the
@@ -86,12 +90,17 @@ with new features.
   in memory; copies, deletes and imports are not undoable.
 - Multi-selection right-click: Make Thumbnails for selected (ThumbnailBatch with an explicit list), Remove from
   folders, Delete N items.
+- Favorites (config.Favorites, design IDs) are a VIEW, not a folder (user decision): the tree row "Favorites"
+  (star icon, count) sits under Home; the grid then shows every favorite design with its folder path, no folder
+  tiles, and New folder / Paste / create are off. Add/remove via right-click (also for a multi-selection), the
+  preview pane's star, or dropping designs on the Favorites row/crumb (adds, never moves). A gold star chip marks
+  favorites at the top left of their tiles. Deleting a design removes it from Favorites.
 - Tile badge (top right): robot = used in automation (tooltip names the sets). No Penumbra badge and no hover
   picture (the preview pane shows both). During a batch the tile being shot pulses with a camera icon and
   finished ones get a check (ThumbnailBatch.CurrentId / Finished).
 - Look: colours come from the user's Dalamud theme via Windows/Theme.cs. One accent (the theme's CheckMark
   colour) for anything "active": selection, toggles, progress, the winning priority, the Wearing text. Don't
-  hard-code colours, except warning yellow, delete red and the Explorer-yellow folders. Design tiles are square
+  hard-code colours, except warning yellow, delete red, the gold favorite star and the Explorer-yellow folders. Design tiles are square
   cards (light shadow, the picture or a plain fill, no placeholder icon; the Glamourer colour as a left stripe, a
   dark name strip at the bottom, an accent outline when selected). Folder tiles are NOT cards: just the yellow
   folder (with up to 4 thumbnails, no icon when empty) and its name under it, a soft fill when hovered/selected

@@ -191,10 +191,12 @@ public sealed class ThumbnailCapture : IDisposable
         if (state is null)
             return Refuse("Couldn't read your current appearance from Glamourer, so it couldn't be restored afterwards.");
 
+        glamourer.PrepareApply(GlamourerService.LocalPlayer);
         var result = glamourer.ApplyDesign(target.Id, GlamourerService.LocalPlayer);
         if (!Notify.Check(result, target.Name))
         {
             // Whatever partly applied, put it back.
+            glamourer.PrepareApply(GlamourerService.LocalPlayer);
             glamourer.ApplyState(state, GlamourerService.LocalPlayer, GlamourerService.PreviewFlags);
             return false;
         }
@@ -917,6 +919,8 @@ public sealed class ThumbnailCapture : IDisposable
             return true;
 
         restored = true;
+        // Drop the design's dyes first, so only the snapshot's own come back.
+        glamourer.PrepareApply(GlamourerService.LocalPlayer);
         var result = glamourer.ApplyState(snapshot, GlamourerService.LocalPlayer, GlamourerService.PreviewFlags);
         return result is global::Glamourer.Api.Enums.GlamourerApiEc.Success or global::Glamourer.Api.Enums.GlamourerApiEc.NothingDone;
     }

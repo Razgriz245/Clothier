@@ -68,7 +68,7 @@ public sealed class Plugin : IDalamudPlugin
         var folders    = new FolderStore(Configuration);
         var automation = new AutomationStore(Configuration);
         var catalog    = new GameDataCatalog();
-        glamourer         = new GlamourerService();
+        glamourer         = new GlamourerService(() => Configuration.ClearDyesBeforeApply);
         penumbra          = new PenumbraService(glamourer);
         var thumbnails = new ThumbnailStore(Configuration);
         thumbnailCapture  = new ThumbnailCapture(Configuration, glamourer, thumbnails);

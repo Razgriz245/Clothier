@@ -60,8 +60,12 @@ public sealed class GlamourerService : IDisposable
     /// <summary> All designs, sorted by name. Empty while Glamourer is unavailable. </summary>
     public IReadOnlyList<DesignInfo> Designs { get; private set; } = [];
 
-    public GlamourerService()
+    private readonly Func<bool> clearDyesBeforeApply;
+
+    /// <param name="clearDyesBeforeApply"> Whether to clear leftover advanced dyes before Clothier applies a design (a setting). </param>
+    public GlamourerService(Func<bool> clearDyesBeforeApply)
     {
+        this.clearDyesBeforeApply = clearDyesBeforeApply;
         var pi = Plugin.PluginInterface;
         apiVersion            = new ApiVersion(pi);
         getDesignListExtended = new GetDesignListExtended(pi);
@@ -204,7 +208,59 @@ public sealed class GlamourerService : IDisposable
     /// </summary>
     /// <returns> Glamourer's result code, or null if the IPC call itself failed. </returns>
     public GlamourerApiEc? ApplyToSelf(Guid designId)
-        => ApplyDesign(designId, LocalPlayer);
+    {
+        PrepareApply(LocalPlayer);
+        return ApplyDesign(designId, LocalPlayer);
+    }
+
+    /// <summary> Before Clothier applies a design (or a saved look): clear leftover advanced dyes, if the setting is on. </summary>
+    public void PrepareApply(int objectIndex)
+    {
+        if (clearDyesBeforeApply())
+            ClearAdvancedDyes(objectIndex);
+    }
+
+    /// <summary>
+    ///   Drop the actor's advanced dyes and change nothing else. Glamourer can keep the previous design's dyes when the
+    ///   next design has none for that item; this applies a reset-only state (every Apply switch off, no Materials,
+    ///   ResetAdvancedDyes on) first. Designs themselves are never edited. Returns false if it failed.
+    /// </summary>
+    public bool ClearAdvancedDyes(int objectIndex)
+        => Guard(() =>
+        {
+            if (getState.Invoke(objectIndex) is not (GlamourerApiEc.Success, { } state))
+                return false;
+
+            ClearApplyFlags(state);
+            state["Materials"]         = new Newtonsoft.Json.Linq.JObject();
+            state["ResetAdvancedDyes"] = true;
+            var result = applyState.Invoke(state, objectIndex, 0, PreviewFlags);
+            return result is GlamourerApiEc.Success or GlamourerApiEc.NothingDone;
+        }, "clear advanced dyes", false);
+
+    /// <summary> Turn off every "Apply..." switch in design JSON, so the design changes nothing. </summary>
+    public static void ClearApplyFlags(Newtonsoft.Json.Linq.JToken token)
+    {
+        switch (token)
+        {
+            case Newtonsoft.Json.Linq.JObject obj:
+                foreach (var property in obj.Properties())
+                {
+                    if (property.Name.StartsWith("Apply", StringComparison.Ordinal)
+                     && property.Value.Type == Newtonsoft.Json.Linq.JTokenType.Boolean)
+                        property.Value = false;
+                    else
+                        ClearApplyFlags(property.Value);
+                }
+
+                break;
+            case Newtonsoft.Json.Linq.JArray array:
+                foreach (var item in array)
+                    ClearApplyFlags(item);
+                break;
+        }
+    }
+
 
     /// <summary> The game object index of the local player. </summary>
     public const int LocalPlayer = 0;
@@ -223,6 +279,50 @@ public sealed class GlamourerService : IDisposable
     /// <summary> The full JSON of a design, or null if it doesn't exist or the call failed. </summary>
     public Newtonsoft.Json.Linq.JObject? GetDesignJObject(Guid designId)
         => Guard(() => getDesignJObject.Invoke(designId), $"read design {designId}", null);
+
+    /// <summary> When the design was created in Glamourer (its "CreationDate"), or null if unknown. One full design read per call. </summary>
+    public DateTimeOffset? CreationDate(Guid designId)
+    {
+        // Own try/catch rather than Guard: a bad date must not trigger a design list refresh.
+        Newtonsoft.Json.Linq.JObject? design = null;
+        Newtonsoft.Json.Linq.JToken?  token  = null;
+        try
+        {
+            design = getDesignJObject.Invoke(designId);
+            token  = design?.GetValue("CreationDate", StringComparison.OrdinalIgnoreCase);
+            var date = (token as Newtonsoft.Json.Linq.JValue)?.Value switch
+            {
+                DateTimeOffset offset => offset,
+                DateTime time         => new DateTimeOffset(time),
+                string text when DateTimeOffset.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.RoundtripKind, out var parsed) => parsed,
+                long ms               => DateTimeOffset.FromUnixTimeMilliseconds(ms),
+                _                     => (DateTimeOffset?)null,
+            };
+            if (date is null)
+                ReportMissingDate(designId, design, token, null);
+            return date;
+        }
+        catch (Exception ex)
+        {
+            ReportMissingDate(designId, design, token, ex);
+            return null;
+        }
+    }
+
+    private bool missingDateReported;
+
+    /// <summary> Log once per session why a creation date couldn't be read, so /xllog shows what Glamourer sent. </summary>
+    private void ReportMissingDate(Guid designId, Newtonsoft.Json.Linq.JObject? design, Newtonsoft.Json.Linq.JToken? token, Exception? ex)
+    {
+        if (missingDateReported)
+            return;
+
+        missingDateReported = true;
+        var keys  = design is null ? "no design data" : string.Join(", ", design.Properties().Take(8).Select(p => p.Name));
+        var value = token is null ? "missing" : $"{token.Type} {(token as Newtonsoft.Json.Linq.JValue)?.Value?.GetType().Name} '{token}'";
+        Plugin.Log.Warning(ex, $"Clothier: couldn't read a creation date (design {designId}). Keys: {keys}. CreationDate: {value}.");
+    }
 
     /// <summary> An actor's current state in design-JSON format, or null on failure. </summary>
     public Newtonsoft.Json.Linq.JObject? GetState(int objectIndex)

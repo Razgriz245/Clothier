@@ -32,6 +32,7 @@ public sealed class MainWindow : Window, IDisposable
 
     // Selection. A null folder means "Home": the top level, with the designs that aren't in any folder.
     private Guid? selectedFolder;
+    private bool  favoritesView; // the grid shows Favorites instead of selectedFolder
     private string search = string.Empty;
 
     // Grid selection: any number of designs and folder tiles (Ctrl / Shift click), like Explorer.
@@ -209,7 +210,8 @@ public sealed class MainWindow : Window, IDisposable
             glamourer.RequestRefresh();
 
         ImGui.SameLine();
-        if (ToolIcon("##newFolder", FontAwesomeIcon.FolderPlus, "New folder here."))
+        if (ToolIcon("##newFolder", FontAwesomeIcon.FolderPlus,
+                favoritesView ? "New folder\nFolders can't be created in Favorites." : "New folder here.", !favoritesView))
             BeginCreate(selectedFolder);
 
         ImGui.SameLine();
@@ -222,6 +224,7 @@ public sealed class MainWindow : Window, IDisposable
         if (ToolIcon("##folderThumbs", FontAwesomeIcon.Images,
                 !loggedIn   ? "Folder Thumbnails\nLog in to use this."
               : CaptureBusy ? "Folder Thumbnails\nA thumbnail is being made."
+              : favoritesView ? "Folder Thumbnails\nMake a thumbnail for every favorite design."
               : "Folder Thumbnails\nMake a thumbnail for every design in this folder.", canBatch))
             BeginFolderThumbnails(FolderDesigns(false).Select(d => d.Id).ToList(), null);
 
@@ -293,6 +296,8 @@ public sealed class MainWindow : Window, IDisposable
         (GridSort.NameDescending, "Name (Z to A)"),
         (GridSort.Color,          "Glamourer colour"),
         (GridSort.ThumbnailFirst, "With thumbnail first"),
+        (GridSort.CreatedNewest,  "Newest first (date created)"),
+        (GridSort.CreatedOldest,  "Oldest first (date created)"),
     ];
 
     private void DrawSortAndFilters()
@@ -420,7 +425,8 @@ public sealed class MainWindow : Window, IDisposable
 
     /// <summary> The designs filed directly in the current folder (search and subfolders ignored). </summary>
     private IEnumerable<DesignInfo> FolderDesigns(bool onlyMissing)
-        => glamourer.Designs.Where(d => folders.FolderOf(d.Id) == selectedFolder && (!onlyMissing || !thumbnails.Has(d.Id)));
+        => (favoritesView ? FavoriteDesigns() : glamourer.Designs.Where(d => folders.FolderOf(d.Id) == selectedFolder))
+            .Where(d => !onlyMissing || !thumbnails.Has(d.Id));
 
     // The designs the "Make Thumbnails" popup works on, and how to describe them ("in \"Casual\"" or "selected").
     private List<Guid> batchDesigns = [];
@@ -430,7 +436,8 @@ public sealed class MainWindow : Window, IDisposable
     private void BeginFolderThumbnails(List<Guid> designs, string? label)
     {
         batchDesigns     = designs;
-        batchWhere       = label ?? (selectedFolder is { } f && folders.Get(f) is { } folder ? $"in \"{folder.Name}\"" : "in Home");
+        batchWhere       = label ?? (favoritesView ? "in Favorites"
+                                     : selectedFolder is { } f && folders.Get(f) is { } folder ? $"in \"{folder.Name}\"" : "in Home");
         batchOnlyMissing = false;
         batchOutfit      = ThumbnailOutfit.Regular;
         popupToOpen      = BatchPopupId;
@@ -511,6 +518,7 @@ public sealed class MainWindow : Window, IDisposable
             return;
 
         DrawUnsortedNode();
+        DrawFavoritesNode();
         foreach (var folder in folders.Children(null).ToList())
             DrawFolderNode(folder);
 
@@ -523,7 +531,7 @@ public sealed class MainWindow : Window, IDisposable
     private void DrawUnsortedNode()
     {
         var flags = ImGuiTreeNodeFlags.Leaf | ImGuiTreeNodeFlags.NoTreePushOnOpen | ImGuiTreeNodeFlags.SpanAvailWidth;
-        if (selectedFolder is null)
+        if (selectedFolder is null && !favoritesView)
             flags |= ImGuiTreeNodeFlags.Selected;
 
         ImGui.TreeNodeEx("      Home##ClothierHome", flags);
@@ -535,6 +543,69 @@ public sealed class MainWindow : Window, IDisposable
               + "Drop a design here to take it out of its folder, or a folder to move it to the top level.");
 
         DropTarget(null);
+    }
+
+    /// <summary> The Favorites row under Home: opens the Favorites view; dropping designs on it adds them to favorites. </summary>
+    private void DrawFavoritesNode()
+    {
+        var flags = ImGuiTreeNodeFlags.Leaf | ImGuiTreeNodeFlags.NoTreePushOnOpen | ImGuiTreeNodeFlags.SpanAvailWidth;
+        if (favoritesView)
+            flags |= ImGuiTreeNodeFlags.Selected;
+
+        ImGui.TreeNodeEx("      Favorites##ClothierFavorites", flags);
+        DecorateTreeRow(FontAwesomeIcon.Star, FavoriteDesigns().Count());
+        if (ImGui.IsItemClicked())
+            OpenFavorites();
+        if (ImGui.IsItemHovered() && !DragState.IsDragging)
+            ImGui.SetTooltip("Your favorite designs, wherever they are filed.\nDrop designs here to add them (they stay in their folders).");
+
+        FavoritesDropTarget();
+    }
+
+    /// <summary> Make the last item accept dragged designs and add them to favorites, without moving them. Folders are ignored. </summary>
+    private void FavoritesDropTarget()
+    {
+        using var target = ImRaii.DragDropTarget();
+        if (!target.Success || !DragState.IsDragging)
+            return;
+
+        var adding = DragState.Designs.Where(d => !IsFavorite(d)).ToList();
+        if (adding.Count == 0 || ImGui.AcceptDragDropPayload(DragState.Payload).IsNull)
+            return;
+
+        SetFavorite(adding, true);
+        DragState.Clear();
+    }
+
+    // ---------------------------------------------------------------- favorites
+
+    private bool IsFavorite(Guid designId)
+        => config.Favorites.Contains(designId);
+
+    /// <summary> The favorite designs that still exist in Glamourer. </summary>
+    private IEnumerable<DesignInfo> FavoriteDesigns()
+        => glamourer.Designs.Where(d => config.Favorites.Contains(d.Id));
+
+    /// <summary> Add designs to favorites or remove them, save, and say what changed. </summary>
+    private void SetFavorite(IReadOnlyCollection<Guid> designIds, bool favorite)
+    {
+        var changed = designIds.Count(id => favorite ? config.Favorites.Add(id) : config.Favorites.Remove(id));
+        if (changed == 0)
+            return;
+
+        config.Save();
+        var what = changed == 1 && glamourer.Design(designIds.First()) is { } design ? design.Name : Plural(changed, "design");
+        Notify.Success(favorite ? $"Added {what} to Favorites." : $"Removed {what} from Favorites.");
+    }
+
+    private void OpenFavorites()
+    {
+        if (favoritesView)
+            return;
+
+        favoritesView    = true;
+        pendingSelection = null;
+        ClearSelection();
     }
 
     /// <summary> Draws an icon before the last tree row's name (which starts with spaces for it) and its count, dimmed, at the right. </summary>
@@ -715,9 +786,10 @@ public sealed class MainWindow : Window, IDisposable
 
     private void SelectFolder(Guid? folder)
     {
-        if (selectedFolder == folder)
+        if (selectedFolder == folder && !favoritesView)
             return;
 
+        favoritesView    = false;
         selectedFolder   = folder;
         pendingSelection = null;
         ClearSelection();
@@ -920,17 +992,22 @@ public sealed class MainWindow : Window, IDisposable
 
         automationUsed = automation.Sets.SelectMany(s => s.Entries).Select(e => e.DesignId).ToHashSet();
         var everywhere = SearchingEverywhere;
+        var favorites  = favoritesView && !everywhere;
 
-        // Folders: the open folder's subfolders, or every folder matching the search.
-        var subfolders = (everywhere ? folders.All() : folders.Children(selectedFolder))
+        // Folders: the open folder's subfolders, or every folder matching the search (none in Favorites).
+        var subfolders = (everywhere ? folders.All() : favorites ? [] : folders.Children(selectedFolder))
             .Where(f => search.Length == 0 || f.Name.Contains(search, StringComparison.OrdinalIgnoreCase))
             .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var designs = SortDesigns((everywhere ? glamourer.Designs : byFolder[selectedFolder])
-                .Where(d => search.Length == 0 || d.Name.Contains(search, StringComparison.OrdinalIgnoreCase))
-                .Where(d => !config.FilterNoThumbnail || !thumbnails.Has(d.Id))
-                .Where(d => !config.FilterAutomation || automationUsed.Contains(d.Id)))
+        var shown = (everywhere ? glamourer.Designs : favorites ? FavoriteDesigns() : byFolder[selectedFolder])
+            .Where(d => search.Length == 0 || d.Name.Contains(search, StringComparison.OrdinalIgnoreCase))
+            .Where(d => !config.FilterNoThumbnail || !thumbnails.Has(d.Id))
+            .Where(d => !config.FilterAutomation || automationUsed.Contains(d.Id))
             .ToList();
+        var dateSort = config.GridSort is GridSort.CreatedNewest or GridSort.CreatedOldest;
+        datesLoading = dateSort && !EnsureCreatedDates(shown);
+        datesMissing = dateSort && !datesLoading && shown.Count > 0 && shown.All(d => CreatedOf(d) is null);
+        var designs = SortDesigns(shown).ToList();
 
         shownFolders = subfolders.Count;
         shownDesigns = designs.Count;
@@ -946,6 +1023,8 @@ public sealed class MainWindow : Window, IDisposable
         {
             ImGui.TextDisabled(gridFiltered
                 ? "Nothing matches the search or filters."
+                : favorites
+                    ? "No favorites yet. Right-click a design and pick Add to Favorites, or drag designs onto Favorites."
                 : selectedFolder is null
                     ? "No folders or unsorted designs. Right-click to create a folder or a design."
                     : "This folder is empty. Drag designs here, or right-click to create a folder or a design.");
@@ -979,7 +1058,7 @@ public sealed class MainWindow : Window, IDisposable
         foreach (var design in designs)
         {
             NextTile();
-            DrawTile(design, tile, everywhere ? PathLabel(folders.FolderOf(design.Id)) : null);
+            DrawTile(design, tile, everywhere || favorites ? PathLabel(folders.FolderOf(design.Id)) : null);
         }
 
         scrollToPrimary = false;
@@ -1000,8 +1079,34 @@ public sealed class MainWindow : Window, IDisposable
             GridSort.NameDescending => designs.OrderByDescending(d => d.Name, StringComparer.OrdinalIgnoreCase),
             GridSort.Color          => designs.OrderBy(d => d.Color).ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase),
             GridSort.ThumbnailFirst => designs.OrderBy(d => thumbnails.Has(d.Id) ? 0 : 1).ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase),
+            // Unknown dates (still loading, or missing) go last either way.
+            GridSort.CreatedNewest  => designs.OrderBy(d => CreatedOf(d) is null ? 1 : 0).ThenByDescending(CreatedOf)
+                .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase),
+            GridSort.CreatedOldest  => designs.OrderBy(d => CreatedOf(d) is null ? 1 : 0).ThenBy(CreatedOf)
+                .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase),
             _                       => designs.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase),
         };
+
+    // Creation dates read from Glamourer, cached for the session (a creation date never changes).
+    private readonly Dictionary<Guid, DateTimeOffset?> createdDates = [];
+    private bool datesLoading;
+    private bool datesMissing; // a date sort is picked but Glamourer gave no dates for what's shown
+    private const int DatesPerFrame = 40;
+
+    private DateTimeOffset? CreatedOf(DesignInfo design)
+        => createdDates.GetValueOrDefault(design.Id);
+
+    /// <summary>
+    ///   Read a few missing creation dates for these designs (each is a full design read over IPC, so they are spread
+    ///   over frames). Returns true once all of them are known.
+    /// </summary>
+    private bool EnsureCreatedDates(IEnumerable<DesignInfo> designs)
+    {
+        var missing = designs.Where(d => !createdDates.ContainsKey(d.Id)).ToList();
+        foreach (var design in missing.Take(DatesPerFrame))
+            createdDates[design.Id] = glamourer.CreationDate(design.Id);
+        return missing.Count <= DatesPerFrame;
+    }
 
     /// <summary> "Home" or "Outfits > Casual": where an item lives, for search results from every folder. </summary>
     private string PathLabel(Guid? folder)
@@ -1016,6 +1121,10 @@ public sealed class MainWindow : Window, IDisposable
         var text = $"{Plural(shownDesigns, "design")} · {Plural(shownFolders, "folder")}";
         if (SelectionCount > 0)
             text += $" · {SelectionCount} selected";
+        if (datesLoading)
+            text += " · loading dates…";
+        else if (datesMissing)
+            text += " · Glamourer didn't give creation dates (see /xllog)";
         if (SearchingEverywhere)
             text += " · searching every folder";
         else if (gridFiltered)
@@ -1047,10 +1156,10 @@ public sealed class MainWindow : Window, IDisposable
     /// <summary> Up button and a clickable breadcrumb of the current folder; every part accepts drops. </summary>
     private void DrawAddressBar(float width)
     {
-        var path   = folders.PathTo(selectedFolder);
+        var path   = favoritesView ? [] : folders.PathTo(selectedFolder);
         var startX = ImGui.GetCursorPosX();
 
-        using (ImRaii.Disabled(selectedFolder is null))
+        using (ImRaii.Disabled(selectedFolder is null && !favoritesView))
         {
             if (ImGui.ArrowButton("##up", ImGuiDir.Up))
                 Navigate(path.Count > 1 ? path[^2].Id : null);
@@ -1072,6 +1181,18 @@ public sealed class MainWindow : Window, IDisposable
             if (ImGui.Button($"{folder.Name}##crumb{folder.Id}"))
                 Navigate(folder.Id);
             DropTarget(folder.Id);
+        }
+
+        if (favoritesView)
+        {
+            ImGui.SameLine(0, 4 * ImGuiHelpers.GlobalScale);
+            ImGui.TextDisabled(">");
+            ImGui.SameLine(0, 4 * ImGuiHelpers.GlobalScale);
+            using (ImRaii.PushFont(UiBuilder.IconFont))
+                ImGui.TextColored(ImGuiColors.DalamudYellow, FontAwesomeIcon.Star.ToIconString());
+            ImGui.SameLine(0, 4 * ImGuiHelpers.GlobalScale);
+            ImGui.Button("Favorites##crumbFavorites");
+            FavoritesDropTarget();
         }
 
         // Tab at the right edge that shows or hides the preview pane.
@@ -1132,6 +1253,8 @@ public sealed class MainWindow : Window, IDisposable
 
         if (primary is { IsFolder: false, Id: var designId } && glamourer.Design(designId) is { } design)
         {
+            DrawFavoriteStar(design);
+            ImGui.SameLine();
             TitleText(design.Name);
             ImGui.Spacing();
 
@@ -1209,6 +1332,19 @@ public sealed class MainWindow : Window, IDisposable
 
         if (SelectionCount == 0)
             ImGui.TextDisabled("Select a design to preview it.");
+    }
+
+    /// <summary> The preview pane's star: gold when the design is a favorite; click to add or remove it. </summary>
+    private void DrawFavoriteStar(DesignInfo design)
+    {
+        var favorite = IsFavorite(design.Id);
+        bool clicked;
+        using (ImRaii.PushColor(ImGuiCol.Text, favorite ? ImGuiColors.DalamudYellow : ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]))
+            clicked = ImGuiComponents.IconButton("##favoriteStar", FontAwesomeIcon.Star);
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(favorite ? "Remove from Favorites" : "Add to Favorites");
+        if (clicked)
+            SetFavorite([design.Id], !favorite);
     }
 
     /// <summary> A heading in the preview pane: the text at 1.25 times the normal size, wrapped. </summary>
@@ -1308,6 +1444,12 @@ public sealed class MainWindow : Window, IDisposable
         using var ctx = ImRaii.ContextPopup("##ClothierGridContext", ImGuiPopupFlags.MouseButtonRight | ImGuiPopupFlags.NoOpenOverItems);
         if (!ctx.Success)
             return;
+
+        if (favoritesView)
+        {
+            ImGui.TextDisabled("Designs and folders can't be created in Favorites.");
+            return;
+        }
 
         var where = selectedFolder is { } f && folders.Get(f) is { } folder ? $"in \"{folder.Name}\"" : "at the top level";
         ImGui.TextDisabled($"Create {where}");
@@ -1580,6 +1722,8 @@ public sealed class MainWindow : Window, IDisposable
         var lines = new List<string> { design.Name };
         if (path is not null)
             lines.Add($"In {path}");
+        if (CreatedOf(design) is { } created)
+            lines.Add($"Created {created.ToLocalTime():d MMM yyyy}");
         if (automationUsed.Contains(design.Id))
         {
             var sets = automation.Sets.Where(s => s.Entries.Any(e => e.DesignId == design.Id)).Select(s => s.Name).Distinct();
@@ -1604,7 +1748,16 @@ public sealed class MainWindow : Window, IDisposable
     /// <summary> The "used in automation" robot in the card's top-right corner. </summary>
     private void DrawTileBadges(ImDrawListPtr drawList, Vector2 start, float tile, DesignInfo design)
     {
-        if (!automationUsed.Contains(design.Id) || tile < 64 * ImGuiHelpers.GlobalScale)
+        if (tile < 64 * ImGuiHelpers.GlobalScale)
+            return;
+
+        // Favorite: a gold star at the top left, unless the batch marker is using that corner.
+        var batchCorner = batch.IsRunning && (batch.CurrentId == design.Id || batch.Finished.Contains(design.Id));
+        if (IsFavorite(design.Id) && !batchCorner)
+            DrawChipIcon(drawList, FontAwesomeIcon.Star, start + new Vector2(4 * ImGuiHelpers.GlobalScale),
+                ImGui.GetColorU32(ImGuiColors.DalamudYellow));
+
+        if (!automationUsed.Contains(design.Id))
             return;
 
         float width;
@@ -1684,6 +1837,13 @@ public sealed class MainWindow : Window, IDisposable
         if (path is not null && ImGui.MenuItem("Show in folder"))
             ShowInFolder(item, folders.FolderOf(design.Id));
 
+        if (SelectionCount <= 1)
+        {
+            var favorite = IsFavorite(design.Id);
+            if (ImGui.MenuItem(favorite ? "Remove from Favorites" : "Add to Favorites"))
+                SetFavorite([design.Id], !favorite);
+        }
+
         ImGui.Separator();
         DrawCutCopyMenuItems();
         ImGui.Separator();
@@ -1721,6 +1881,13 @@ public sealed class MainWindow : Window, IDisposable
         {
             if (PlayerMenuItem($"Make Thumbnails for {Plural(designs.Count, "selected design")}", loggedIn && !CaptureBusy))
                 BeginFolderThumbnails(designs, designs.Count == 1 ? "selected" : "that are selected");
+
+            var notFavorite = designs.Where(d => !IsFavorite(d)).ToList();
+            var favorite    = designs.Where(IsFavorite).ToList();
+            if (notFavorite.Count > 0 && ImGui.MenuItem($"Add {Plural(notFavorite.Count, "design")} to Favorites"))
+                SetFavorite(notFavorite, true);
+            if (favorite.Count > 0 && ImGui.MenuItem($"Remove {Plural(favorite.Count, "design")} from Favorites"))
+                SetFavorite(favorite, false);
 
             var filed = designs.Where(d => folders.FolderOf(d) is not null).ToList();
             if (filed.Count > 0 && ImGui.MenuItem($"Remove {Plural(filed.Count, "design")} from their folders"))
@@ -1799,14 +1966,15 @@ public sealed class MainWindow : Window, IDisposable
             ImGui.SetTooltip(CopyTooltip());
 
         ImGui.SameLine();
-        using (ImRaii.Disabled(!CanPaste))
+        using (ImRaii.Disabled(!CanPaste || favoritesView))
         {
             if (ImGuiComponents.IconButton("##clipPaste", FontAwesomeIcon.Paste))
                 Paste(selectedFolder);
         }
 
         if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-            ImGui.SetTooltip(CanPaste ? $"Paste {ClipboardDescription()} into this folder" : "Paste");
+            ImGui.SetTooltip(favoritesView ? "Paste\nOpen a folder to paste into; Favorites isn't a folder."
+              : CanPaste ? $"Paste {ClipboardDescription()} into this folder" : "Paste");
     }
 
     private string CopyTooltip()
@@ -2025,6 +2193,8 @@ public sealed class MainWindow : Window, IDisposable
         folders.AssignDesign(design.Id, null);
         thumbnails.Remove(design.Id);
         automation.RemoveDesign(design.Id);
+        if (config.Favorites.Remove(design.Id))
+            config.Save();
         selDesigns.Remove(design.Id);
         if (wearing?.Id == design.Id)
             wearing = null;
@@ -2509,7 +2679,7 @@ public sealed class MainWindow : Window, IDisposable
             {
                 if (empty)
                 {
-                    ClearApplyFlags(state);
+                    GlamourerService.ClearApplyFlags(state);
                 }
                 else
                 {
@@ -2557,9 +2727,9 @@ public sealed class MainWindow : Window, IDisposable
     private static void DisableEquipment(Newtonsoft.Json.Linq.JObject state)
     {
         if (state["Equipment"] is { } equipment)
-            ClearApplyFlags(equipment);
+            GlamourerService.ClearApplyFlags(equipment);
         if (state["Bonus"] is { } bonus)
-            ClearApplyFlags(bonus);
+            GlamourerService.ClearApplyFlags(bonus);
         if (state["Materials"] is Newtonsoft.Json.Linq.JObject materials)
             foreach (var entry in materials.Properties().Select(p => p.Value).OfType<Newtonsoft.Json.Linq.JObject>())
                 if (entry["Enabled"] is { Type: Newtonsoft.Json.Linq.JTokenType.Boolean })
@@ -2570,32 +2740,9 @@ public sealed class MainWindow : Window, IDisposable
     private static void DisableCustomize(Newtonsoft.Json.Linq.JObject state)
     {
         if (state["Customize"] is { } customize)
-            ClearApplyFlags(customize);
+            GlamourerService.ClearApplyFlags(customize);
         if (state["Parameters"] is { } parameters)
-            ClearApplyFlags(parameters);
-    }
-
-    /// <summary> Turn off every "Apply..." switch in design JSON, so the design changes nothing. </summary>
-    private static void ClearApplyFlags(Newtonsoft.Json.Linq.JToken token)
-    {
-        switch (token)
-        {
-            case Newtonsoft.Json.Linq.JObject obj:
-                foreach (var property in obj.Properties())
-                {
-                    if (property.Name.StartsWith("Apply", StringComparison.Ordinal)
-                     && property.Value.Type == Newtonsoft.Json.Linq.JTokenType.Boolean)
-                        property.Value = false;
-                    else
-                        ClearApplyFlags(property.Value);
-                }
-
-                break;
-            case Newtonsoft.Json.Linq.JArray array:
-                foreach (var item in array)
-                    ClearApplyFlags(item);
-                break;
-        }
+            GlamourerService.ClearApplyFlags(parameters);
     }
 
     // ---------------------------------------------------------------- import from Glamourer

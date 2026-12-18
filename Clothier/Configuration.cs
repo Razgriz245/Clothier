@@ -12,6 +12,8 @@ public enum GridSort
     NameDescending,
     Color,
     ThumbnailFirst,
+    CreatedNewest,
+    CreatedOldest,
 }
 
 /// <summary> A Clothier folder. Folders form a tree through <see cref="ParentId"/>; null means a root folder. </summary>
@@ -40,6 +42,12 @@ public class Configuration : IPluginConfiguration
 
     /// <summary> Thumbnail PNG file names (in the plugin config directory's thumbnails folder) by design. </summary>
     public Dictionary<Guid, string> Thumbnails { get; set; } = [];
+
+    /// <summary> Favorite designs. Favorites are a view in the browser, not a folder: the designs stay where they are filed. </summary>
+    public HashSet<Guid> Favorites { get; set; } = [];
+
+    /// <summary> Clear leftover advanced dyes before Clothier applies a design (Glamourer can keep the previous design's). </summary>
+    public bool ClearDyesBeforeApply { get; set; } = true;
 
     /// <summary> How much of the thumbnail's height the waist-to-head portrait takes up. </summary>
     public float ThumbnailFill { get; set; } = 0.8f;
